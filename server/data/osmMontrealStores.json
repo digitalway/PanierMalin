@@ -1,8 +1,8 @@
 {
-  "syncedAt": "2026-11-30T23:10:17.966Z",
+  "syncedAt": "2026-12-07T22:20:21.603Z",
   "source": "OpenStreetMap (via Nominatim)",
   "region": "Grand Montréal (Montréal, Rive-Sud, Rive-Nord)",
-  "totalStores": 308,
+  "totalStores": 309,
   "stores": [
     {
       "osmId": "node/2513505093",
@@ -136,6 +136,21 @@
       "postcode": "H4N 0E1",
       "lat": 45.534664,
       "lng": -73.666051,
+      "zone": "Montréal",
+      "source": "osm_nominatim"
+    },
+    {
+      "osmId": "node/11972764261",
+      "bannerId": "atlas",
+      "branchName": "Marché Atlas — Jean-Talon",
+      "rawName": "Marché Atlas",
+      "address": "4265 Rue Jean-Talon Est, Montréal, QC, H1S 1J6",
+      "street": "Rue Jean-Talon Est",
+      "housenumber": "4265",
+      "city": "Montréal",
+      "postcode": "H1S 1J6",
+      "lat": 45.5679094,
+      "lng": -73.5907922,
       "zone": "Montréal",
       "source": "osm_nominatim"
     },

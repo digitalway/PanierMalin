@@ -173,6 +173,17 @@ export const GROCERY_BANNERS = {
     flippAliases: ['épilys', 'epilys', 'marché épilys', 'supermarché épilys', 'epilis'],
     osmAliases: ['épilys', 'epilys', 'marché épilys', 'supermarché épilys'],
   },
+  atlas: {
+    id: 'atlas',
+    name: 'Marché Atlas',
+    color: '#4338CA',
+    badgeBg: '#E0E7FF',
+    badgeText: '#3730A3',
+    regularPriceFactor: 0.95,
+    // Pas d'alias « atlas » seul : trop de faux positifs (ex. Princess Auto « Atlas »)
+    flippAliases: ['marché atlas', 'marche atlas', 'atlas marché', 'atlas marche'],
+    osmAliases: ['marché atlas', 'marche atlas', 'atlas marché', 'atlas marche'],
+  },
 };
 
 export function normalizeBannerId(rawName = '') {

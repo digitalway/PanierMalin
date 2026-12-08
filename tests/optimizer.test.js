@@ -63,7 +63,6 @@ test('optimizeShoppingPlan recommande 2 magasins quand le rabais dépasse le co�
       estimatedRegularPrice: 14,
       offersByBanner: {
         maxi: { price: 8.0, isFlyerDeal: true, isEstimatedRegular: false, displayPrice: '8.00 $', matchedName: 'Poulet' },
-        superc: { price: 14.0, isFlyerDeal: false, isEstimatedRegular: true, displayPrice: '~14.00 $', matchedName: 'Poulet' },
         iga: { price: 13.0, isFlyerDeal: true, isEstimatedRegular: false, displayPrice: '13.00 $', matchedName: 'Poulet' },
       },
     },
@@ -74,7 +73,6 @@ test('optimizeShoppingPlan recommande 2 magasins quand le rabais dépasse le co�
       quantity: 3,
       estimatedRegularPrice: 6,
       offersByBanner: {
-        maxi: { price: 6.0, isFlyerDeal: false, isEstimatedRegular: true, displayPrice: '~6.00 $', matchedName: 'Fraises' },
         superc: { price: 2.0, isFlyerDeal: true, isEstimatedRegular: false, displayPrice: '2.00 $', matchedName: 'Fraises' },
         iga: { price: 5.5, isFlyerDeal: true, isEstimatedRegular: false, displayPrice: '5.50 $', matchedName: 'Fraises' },
       },
@@ -89,12 +87,16 @@ test('optimizeShoppingPlan recommande 2 magasins quand le rabais dépasse le co�
     settings: { gasPricePerLitre: 1.65, consumptionPer100Km: 8.5, maxStores: 3 },
   });
 
-  // 1 magasin (Maxi): 2*8 + 3*6 = 34$ + 4km essence (~0.56$) = 34.56$
-  // 2 magasins (Maxi + Super C): 2*8 + 3*2 = 22$ + 5.5km essence (~0.77$) = 22.77$
+  // Seuls les trajets qui obtiennent les 2 spéciaux sont comparables :
+  // IGA seul : 2*13 + 3*5.5 = 42.50$ + 20 km d'essence
+  // Maxi + Super C : 2*8 + 3*2 = 22$ + 5.5 km d'essence  -> meilleur
   assert.equal(result.bestOverall.storeCount, 2);
   assert.deepEqual(new Set(result.bestOverall.storeNames), new Set(['Maxi', 'Super C']));
-  assert.equal(result.bestOverall.comparisonVsSingle.verdict, 'profitable');
-  assert.ok(result.bestOverall.comparisonVsSingle.netSavingsVsSingle > 10);
+  assert.equal(result.bestOverall.isComplete, true);
+  assert.equal(result.bestOverall.groceryCost, 22);
+  assert.equal(result.bestOverall.comparison.verdict, 'best');
+  // Maxi seul n'a pas les fraises en spécial : classé « incomplet », pas « moins cher »
+  assert.equal(result.bestByStoreCount[1].storeNames[0], 'IGA');
 });
 
 test('optimizeShoppingPlan recommande 1 seul magasin quand le 2e magasin est trop loin pour le rabais', () => {
@@ -146,7 +148,7 @@ test('optimizeShoppingPlan recommande 1 seul magasin quand le 2e magasin est tro
 
   assert.equal(result.bestOverall.storeCount, 1);
   assert.equal(result.bestOverall.storeNames[0], 'Maxi');
-  assert.equal(result.bestByStoreCount[2].comparisonVsSingle.verdict, 'not_profitable');
+  assert.equal(result.bestByStoreCount[2].comparison.verdict, 'more_expensive');
 });
 
 test('scoreOfferRelevance évite les faux positifs (ex: nourriture chat ou yogourt aux fraises)', () => {
@@ -156,4 +158,35 @@ test('scoreOfferRelevance évite les faux positifs (ex: nourriture chat ou yogou
 
   assert.ok(freshStrawberries > 100);
   assert.ok(strawberryYogurt < 60);
+});
+
+test('optimizeShoppingPlan ignore les articles sans spécial et signale les spéciaux manqués', () => {
+  const stores = [
+    { bannerId: 'maxi', bannerName: 'Maxi', branchName: 'Maxi', address: 'A', lat: 45.5, lng: -73.5 },
+    { bannerId: 'iga', bannerName: 'IGA', branchName: 'IGA', address: 'B', lat: 45.6, lng: -73.6 },
+  ];
+  const distancesKm = [
+    [0, 2, 3],
+    [2, 0, 4],
+    [3, 4, 0],
+  ];
+  const durationsMin = distancesKm.map((r) => r.map((d) => d * 2));
+  const enrichedBasket = [
+    { id: 'a', label: 'Poulet', quantity: 1, offersByBanner: { maxi: { bannerName: 'Maxi', price: 8, displayPrice: '8.00 $' } } },
+    { id: 'b', label: 'Fraises', quantity: 1, offersByBanner: { iga: { bannerName: 'IGA', price: 3, displayPrice: '3.00 $' } } },
+    { id: 'c', label: 'Beurre', quantity: 1, offersByBanner: {} },
+  ];
+
+  // 1 magasin maximum : impossible d'avoir les 2 spéciaux
+  const limited = optimizeShoppingPlan({ enrichedBasket, stores, distancesKm, durationsMin, settings: { maxStores: 1 } });
+  assert.equal(limited.bestOverall.isComplete, false);
+  assert.equal(limited.bestOverall.missingDeals.length, 1);
+  assert.deepEqual(limited.summary.noDealItems.map((i) => i.label), ['Beurre']);
+
+  // 2 magasins : les 2 spéciaux, le beurre n'est pas compté
+  const full = optimizeShoppingPlan({ enrichedBasket, stores, distancesKm, durationsMin, settings: { maxStores: 2 } });
+  assert.equal(full.bestOverall.storeCount, 2);
+  assert.equal(full.bestOverall.isComplete, true);
+  assert.equal(full.bestOverall.groceryCost, 11);
+  assert.equal(full.summary.dealItemsCount, 2);
 });

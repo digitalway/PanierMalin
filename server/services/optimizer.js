@@ -1,8 +1,11 @@
-import { categorizeItem, QUICK_STAPLES } from '../data/catalogPresets.js';
+import { categorizeItem } from '../data/catalogPresets.js';
+import { parseMeasure, formatUnitPrice, formatAmount } from './unitPrice.js';
 
 function normalizeText(str = '') {
   return String(str)
     .toLowerCase()
+    .replace(/œ/g, 'oe')
+    .replace(/æ/g, 'ae')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9\s]/g, ' ')
@@ -20,11 +23,46 @@ function tokenize(str = '') {
     .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
 }
 
-function median(numbers) {
-  if (!numbers.length) return 0;
-  const sorted = [...numbers].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+// Mots qui introduisent une saveur ou un ingrédient : « croissant AU beurre », « nouilles AUX oeufs »
+const FLAVOR_MARKERS = new Set(['au', 'aux', 'saveur', 'saveurs', 'gout', 'avec', 'garni', 'garnie']);
+
+/** Le mot `token` n'apparaît dans `words` que comme saveur/ingrédient (après « au », « aux », « à la »...). */
+function onlyAsFlavor(words, token) {
+  const stem = token.length > 4 ? token.slice(0, -1) : token;
+  const positions = words.map((w, i) => (w === token || w.startsWith(stem) ? i : -1)).filter((i) => i >= 0);
+  if (!positions.length) return false;
+  return positions.every((i) => {
+    const prev = words[i - 1];
+    const prev2 = words[i - 2];
+    return FLAVOR_MARKERS.has(prev) || prev === 'a' || ((prev === 'la' || prev === 'l') && prev2 === 'a');
+  });
+}
+
+// Expressions dont le premier mot change de sens : « beurre » ≠ « beurre d'arachide »
+const COMPOUND_TERMS = [
+  'beurre d arachide', 'beurre de noix', 'beurre d amande', 'lait de coco', 'lait d amande', 'lait d avoine',
+  'lait de soya', 'pain de viande', 'creme glacee', 'creme sure', 'creme fouettee', 'fromage a la creme',
+  'sucre a la creme', 'pommes de terre', 'pomme de terre', 'eau de javel', 'noix de coco', 'pate a tarte',
+  'oeufs de paques', 'jus de tomate', 'sauce tomate', 'pate de tomate', 'beurre vegetal',
+].map((t) => t.split(' '));
+
+// Mots qui font de l'offre un AUTRE produit que l'article cherché (« lait » ≠ « lait au chocolat »,
+// « beurre » ≠ « croissants tout beurre »), sauf si l'article cherché contient lui-même ce mot.
+const DERIVED_PRODUCT_WORDS = [
+  'chocolat', 'creme', 'cremeur', 'glacee', 'glace', 'poule', 'coco', 'gateau', 'croissant', 'muffin', 'biscuit',
+  'tarte', 'pouding', 'frappe', 'aromatise', 'glacage', 'melange', 'sauce', 'soupe', 'bouillon', 'croustille',
+  'barre', 'cereale', 'jus', 'nectar', 'confiture', 'yogourt', 'pizza', 'raviolis', 'dumpling', 'nouilles', 'sirop',
+  'tisane', 'boisson', 'biere', 'vin', 'croquette', 'panee', 'pane', 'assaisonne', 'marine', 'fume', 'farci',
+  'plateau', 'burger', 'pepite', 'saucisse', 'pain', 'beigne', 'compote', 'vinaigrette', 'trempette', 'tartinade',
+  'evapore', 'condense',
+].map((w) => w.normalize('NFD').replace(/[̀-ͯ]/g, ''));
+
+function containsDerivedWord(offerWords, queryWords) {
+  return DERIVED_PRODUCT_WORDS.some(
+    (dw) =>
+      !queryWords.some((qw) => qw.startsWith(dw) || dw.startsWith(qw)) &&
+      offerWords.some((ow) => ow === dw || (dw.length >= 4 && ow.startsWith(dw)))
+  );
 }
 
 function round2(n) {
@@ -49,9 +87,34 @@ export function scoreOfferRelevance(basketItem, offer) {
     }
   }
 
-  if (matchedTokens === 0) return 0;
+  // Tous les mots de l'article doivent être présents : « poitrine de poulet » ≠ « pilons de poulet »
+  if (matchedTokens < queryTokens.length) return 0;
 
-  let score = (matchedTokens / queryTokens.length) * 100;
+  let score = 100;
+
+  const queryNorm = normalizeText(basketItem.query || basketItem.label);
+  const queryWords = queryNorm.split(' ');
+  const offerWords = offerNorm.split(' ');
+
+  // « beurre » trouvé seulement dans « croissant AU beurre » : c'est une saveur, pas le produit
+  if (queryTokens.some((qt) => onlyAsFlavor(offerWords, qt) && !onlyAsFlavor(queryWords, qt))) {
+    score -= 100;
+  }
+
+  // « lait » ≠ « lait au chocolat », « beurre » ≠ « croissants tout beurre » (nom français seulement)
+  const offerFrenchWords = normalizeText(String(offer.name || '').split('|')[0]).split(' ');
+  if (containsDerivedWord(offerFrenchWords, queryWords)) {
+    score -= 100;
+  }
+
+  // « beurre » ≠ « beurre d'arachide », « lait » ≠ « lait de coco », « pommes » ≠ « pommes de terre »
+  for (const compound of COMPOUND_TERMS) {
+    const phrase = compound.join(' ');
+    if (offerNorm.includes(phrase) && !queryNorm.includes(phrase) && queryTokens.includes(compound[0])) {
+      score -= 100;
+      break;
+    }
+  }
 
   // Bonus si correspondance de phrase complète
   if (offerNorm.includes(normalizeText(basketItem.query || basketItem.label))) {
@@ -88,149 +151,133 @@ export function scoreOfferRelevance(basketItem, offer) {
 }
 
 /**
- * Construit la matrice des prix par article du panier et par bannière.
- * Inclut les offres réelles de circulaire + prix régulier estimé transparent si absent de la circulaire.
+ * Offres pertinentes (score ≥ 55) pour chaque article du panier, dans les bannières des magasins proches.
+ * @returns {Map<string, object[]>} itemId -> offres (avec `relevance`)
  */
-export function buildBasketOffersMatrix(basketItems, stores, offersByItemId, catalogItems = []) {
+export function collectRelevantOffers(basketItems, stores, offersByItemId, catalogItems = []) {
   const storeBannerIds = new Set(stores.map((s) => s.bannerId));
-
-  return basketItems.map((item) => {
-    const quantity = Math.max(1, Number(item.quantity) || 1);
-    const rawCandidates = [
-      ...(offersByItemId.get(item.id) || []),
-      ...catalogItems,
-    ];
-
-    // Dédupliquer et scorer
+  const result = new Map();
+  for (const item of basketItems) {
     const seen = new Set();
-    const scoredCandidates = [];
-
-    for (const offer of rawCandidates) {
+    const relevant = [];
+    for (const offer of [...(offersByItemId.get(item.id) || []), ...catalogItems]) {
       if (!storeBannerIds.has(offer.bannerId)) continue;
-      const key = `${offer.bannerId}|${offer.id || offer.name}|${offer.price}`;
+      const key = `${offer.bannerId}|${offer.flippId || offer.id || offer.name}|${offer.price}`;
       if (seen.has(key)) continue;
       seen.add(key);
-
       // Si l'utilisateur a ajouté cet item précis de la circulaire, lui donner un score maximal
       const isExactSelected = item.selectedOfferId && offer.id === item.selectedOfferId;
       const relevance = isExactSelected ? 200 : scoreOfferRelevance(item, offer);
-
-      if (relevance >= 55) {
-        scoredCandidates.push({ ...offer, relevance });
-      }
+      if (relevance >= 55) relevant.push({ ...offer, relevance });
     }
+    result.set(item.id, relevant);
+  }
+  return result;
+}
 
-    // Garder la meilleure offre (moins chère parmi les pertinentes) pour chaque bannière
-    const offersByBanner = {};
-    const flyerPrices = [];
-    const originalPrices = [];
+function medianOf(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
 
-    for (const store of stores) {
-      const bannerMatches = scoredCandidates
-        .filter((c) => c.bannerId === store.bannerId)
-        .sort((a, b) => {
-          // Privilégier très forte pertinence puis prix bas
-          const aHigh = a.relevance >= 100 ? 1 : 0;
-          const bHigh = b.relevance >= 100 ? 1 : 0;
-          if (aHigh !== bHigh) return bHigh - aHigh;
-          return a.price - b.price;
-        });
+const DEFAULT_REFERENCE = { mass: 1, volume: 1, count: 1 }; // 1 kg, 1 L, 1 unité
 
-      if (bannerMatches.length > 0) {
-        const best = bannerMatches[0];
-        offersByBanner[store.bannerId] = {
-          bannerId: store.bannerId,
-          bannerName: store.bannerName,
-          price: round2(best.price),
-          displayPrice: best.displayPrice,
-          unit: best.unit,
-          matchedName: best.name,
-          imageUrl: best.imageUrl || null,
-          originalPrice: best.originalPrice || null,
-          discountPercent: best.discountPercent || null,
-          validTo: best.validTo || null,
-          isFlyerDeal: true,
-          isEstimatedRegular: false,
-          source: best.source,
-        };
-        flyerPrices.push(best.price);
-        if (best.originalPrice && best.originalPrice > best.price) {
-          originalPrices.push(best.originalPrice);
-        }
-      }
-    }
+/**
+ * Construit la matrice des prix par article du panier et par bannière, au PRIX UNITAIRE.
+ *
+ * - Chaque offre est ramenée à un prix au kg, au litre ou à l'unité (selon son format).
+ * - Les magasins sont comparés sur ce prix unitaire, jamais sur le prix du paquet.
+ * - Pour additionner les articles avec l'essence, chaque article a une quantité de référence
+ *   (le format le plus courant parmi les offres, ex. 454 g de beurre) ; `price` = coût de
+ *   cette quantité au prix unitaire du magasin.
+ * - Aucun prix inventé : un magasin sans spécial pour l'article n'a pas d'offre.
+ *
+ * @param {Map<string, {priceText, description}>} [options.itemDetails] détails Flipp par flippId
+ */
+export function buildBasketOffersMatrix(basketItems, stores, offersByItemId, catalogItems = [], options = {}) {
+  const itemDetails = options.itemDetails || new Map();
+  const relevantByItem = collectRelevantOffers(basketItems, stores, offersByItemId, catalogItems);
 
-    // Estimer le prix régulier de base pour les magasins qui n'ont PAS cet article en circulaire cette semaine
-    const stapleMatch = QUICK_STAPLES.find(
-      (s) => normalizeText(s.query) === normalizeText(item.query || item.label)
-    );
-
-    let baseRegularPrice;
-    if (item.customRegularPrice && Number(item.customRegularPrice) > 0) {
-      baseRegularPrice = Number(item.customRegularPrice);
-    } else if (originalPrices.length > 0) {
-      baseRegularPrice = median(originalPrices);
-    } else if (flyerPrices.length > 0) {
-      // Un rabais circulaire typique au Québec est de ~25-35% sous le prix régulier
-      baseRegularPrice = median(flyerPrices) * 1.38;
-    } else if (stapleMatch) {
-      baseRegularPrice = stapleMatch.fallbackRegularPrice;
-    } else {
-      baseRegularPrice = 5.99;
-    }
-
-    for (const store of stores) {
-      if (!offersByBanner[store.bannerId]) {
-        const factor = store.regularPriceFactor || 1.0;
-        const estimated = round2(Math.max(0.99, baseRegularPrice * factor));
-        offersByBanner[store.bannerId] = {
-          bannerId: store.bannerId,
-          bannerName: store.bannerName,
-          price: estimated,
-          displayPrice: `~${estimated.toFixed(2)} $`,
-          unit: 'est.',
-          matchedName: `${item.label} (prix régulier estimé)`,
-          imageUrl: null,
-          originalPrice: null,
-          discountPercent: null,
-          validTo: null,
-          isFlyerDeal: false,
-          isEstimatedRegular: true,
-          source: 'estimated_regular',
-        };
-      }
-    }
-
-    // Trouver des alternatives moins chères dans la même catégorie (ex: une autre coupe de viande ou fruit en gros spécial)
+  return basketItems.map((item) => {
+    const quantity = Math.max(1, Number(item.quantity) || 1);
+    const queryTokens = tokenize(item.query || item.label);
     const itemCat = item.category && item.category !== 'all'
       ? item.category
       : categorizeItem(item.query || item.label);
 
-    const bestFlyerPrice = flyerPrices.length > 0 ? Math.min(...flyerPrices) : baseRegularPrice;
-    const categoryAlternatives = catalogItems
-      .filter(
-        (c) =>
-          storeBannerIds.has(c.bannerId) &&
-          c.category === itemCat &&
-          c.price < bestFlyerPrice * 0.92 &&
-          scoreOfferRelevance(item, c) < 55
-      )
-      .sort((a, b) => a.price - b.price)
-      .slice(0, 3)
-      .map((alt) => ({
-        id: alt.id,
-        name: alt.name,
-        bannerId: alt.bannerId,
-        bannerName: alt.bannerName,
-        price: round2(alt.price),
-        displayPrice: alt.displayPrice,
-        imageUrl: alt.imageUrl,
-        savingsPerUnit: round2(bestFlyerPrice - alt.price),
-      }));
+    // 1. Mesurer chaque offre pertinente (format, prix unitaire)
+    const measured = relevantByItem
+      .get(item.id)
+      .map((offer) => {
+        const detail = offer.flippId ? itemDetails.get(String(offer.flippId)) : null;
+        const measure = parseMeasure(
+          { ...offer, priceText: detail?.priceText || offer.postText, description: detail?.description },
+          { queryTokens }
+        );
+        return measure ? { ...offer, measure, detailDescription: detail?.description || null } : null;
+      })
+      .filter(Boolean);
+
+    // 2. Dimension de comparaison de l'article : celle du plus grand nombre de bannières
+    //    (à égalité : poids, puis volume, puis unités). Les offres d'une autre dimension ne se comparent pas.
+    const bannersByDim = { mass: new Set(), volume: new Set(), count: new Set() };
+    for (const o of measured) {
+      if (o.measure.dimension !== 'count' || o.measure.sizeKnown) bannersByDim[o.measure.dimension].add(o.bannerId);
+    }
+    const dimension = ['mass', 'volume', 'count'].reduce((best, d) =>
+      bannersByDim[d].size > bannersByDim[best].size ? d : best
+    , 'mass');
+    const anyKnown = bannersByDim[dimension].size > 0;
+    const comparable = measured.filter((o) =>
+      anyKnown
+        ? o.measure.dimension === dimension && (dimension !== 'count' || o.measure.sizeKnown)
+        : o.measure.dimension === 'count' // aucun format connu : prix à l'article
+    );
+
+    // 3. Quantité de référence : format médian des offres emballées, sinon 1 kg / 1 L / 1 unité
+    const packSizes = comparable.filter((o) => o.measure.size).map((o) => o.measure.size);
+    const referenceAmount = packSizes.length ? medianOf(packSizes) : DEFAULT_REFERENCE[dimension];
+
+    // 4. Meilleure offre (prix unitaire le plus bas) par bannière
+    const offersByBanner = {};
+    for (const store of stores) {
+      if (offersByBanner[store.bannerId]) continue;
+      const best = comparable
+        .filter((c) => c.bannerId === store.bannerId)
+        .sort((a, b) => {
+          const aHigh = a.relevance >= 100 ? 1 : 0;
+          const bHigh = b.relevance >= 100 ? 1 : 0;
+          if (aHigh !== bHigh) return bHigh - aHigh;
+          return a.measure.perBase - b.measure.perBase;
+        })[0];
+      if (!best) continue;
+
+      offersByBanner[store.bannerId] = {
+        bannerId: store.bannerId,
+        bannerName: store.bannerName,
+        // Coût de la quantité de référence au prix unitaire de ce magasin (sert au calcul du trajet)
+        price: round2(best.measure.perBase * referenceAmount),
+        unitPrice: Number(best.measure.perBase.toFixed(4)),
+        unitPriceLabel: formatUnitPrice(best.measure),
+        unitPriceApprox: best.measure.approx,
+        packageSize: best.measure.size ? formatAmount(best.measure.size, dimension) : null,
+        soldByWeight: best.measure.soldByWeight,
+        displayPrice: best.displayPrice,
+        unit: best.unit,
+        matchedName: best.name,
+        imageUrl: best.imageUrl || null,
+        originalPrice: best.originalPrice || null,
+        discountPercent: best.discountPercent || null,
+        validTo: best.validTo || null,
+        isFlyerDeal: true,
+        source: best.source,
+      };
+    }
 
     const allPrices = Object.values(offersByBanner).map((o) => o.price);
-    const minPrice = Math.min(...allPrices);
-    const maxPrice = Math.max(...allPrices);
+    const minPrice = allPrices.length ? Math.min(...allPrices) : null;
+    const maxPrice = allPrices.length ? Math.max(...allPrices) : null;
 
     return {
       id: item.id,
@@ -239,11 +286,19 @@ export function buildBasketOffersMatrix(basketItems, stores, offersByItemId, cat
       category: itemCat,
       quantity,
       offersByBanner,
-      flyerDealsCount: flyerPrices.length,
-      bestPrice: round2(minPrice),
-      worstPrice: round2(maxPrice),
-      estimatedRegularPrice: round2(baseRegularPrice),
-      alternatives: categoryAlternatives,
+      flyerDealsCount: Object.keys(offersByBanner).length,
+      hasFlyerDeal: allPrices.length > 0,
+      comparison: {
+        dimension,
+        referenceAmount,
+        referenceLabel: formatAmount(referenceAmount, dimension),
+        // Aucun format connu : comparaison au prix de l'article, faute de mieux
+        byPackage: !anyKnown,
+      },
+      bestPrice: minPrice === null ? null : round2(minPrice),
+      worstPrice: maxPrice === null ? null : round2(maxPrice),
+      // Les « substitutions » comparaient des prix de paquets de produits différents : retirées
+      alternatives: [],
     };
   });
 }
@@ -333,6 +388,17 @@ function generateCombinations(arr, k) {
  * en incluant le coût réel d'essence (trajet optimal TSP) et optionnellement la valeur du temps.
  * Détermine exactement s'il est rentable de diviser son panier ou d'acheter tout chez un seul magasin.
  */
+/**
+ * Choisit le meilleur trajet en se basant UNIQUEMENT sur les prix des circulaires.
+ *
+ * - Les articles du panier qui ne sont en spécial dans aucun magasin proche ne sont pas
+ *   comptés : ils sont listés à part, sans prix (le client vérifie lui-même).
+ * - Pour que les trajets soient comparables, ils doivent obtenir les mêmes articles :
+ *   on évalue toutes les combinaisons de magasins, et on recommande, parmi celles qui
+ *   obtiennent TOUS les spéciaux disponibles, celle dont le coût (circulaires + essence
+ *   [+ temps]) est le plus bas. Les combinaisons qui manquent des spéciaux sont classées
+ *   après, avec la liste de ce qu'elles manquent.
+ */
 export function optimizeShoppingPlan({
   enrichedBasket,
   stores,
@@ -344,60 +410,90 @@ export function optimizeShoppingPlan({
   const consumptionPer100Km = Math.max(0, Number(settings.consumptionPer100Km ?? 8.5));
   const timeValuePerHour = Math.max(0, Number(settings.timeValuePerHour ?? 0));
   const extraStopMinutes = Math.max(0, Number(settings.extraStopMinutes ?? 12));
-  const requestedMaxStores = Number(settings.maxStores ?? 4);
-  const maxStoresToTest = Math.min(
-    Math.max(1, requestedMaxStores),
-    stores.length,
-    stores.length <= 9 ? 5 : 4
-  );
+  const requestedMaxStores = Math.max(1, Number(settings.maxStores ?? 4));
 
-  if (!enrichedBasket.length || !stores.length) {
-    return {
-      bestOverall: null,
-      bestByStoreCount: {},
-      topAlternatives: [],
-      summary: null,
-    };
+  const settingsUsed = {
+    gasPricePerLitre,
+    consumptionPer100Km,
+    timeValuePerHour,
+    extraStopMinutes,
+    maxStores: requestedMaxStores,
+  };
+
+  // Articles en spécial dans au moins un magasin proche, et articles sans aucun spécial
+  const dealItems = enrichedBasket.filter((item) => Object.keys(item.offersByBanner || {}).length > 0);
+  const noDealItems = enrichedBasket
+    .filter((item) => Object.keys(item.offersByBanner || {}).length === 0)
+    .map((item) => ({ id: item.id, label: item.label, quantity: item.quantity, category: item.category }));
+
+  const emptyResult = (headline, explanation) => ({
+    bestOverall: null,
+    bestByStoreCount: {},
+    topAlternatives: [],
+    summary: {
+      headline,
+      explanation,
+      dealItemsCount: dealItems.length,
+      noDealItems,
+      evaluatedCombinations: 0,
+      settingsUsed,
+    },
+  });
+
+  if (!dealItems.length || !stores.length) {
+    return emptyResult(
+      'Aucun article de votre panier n’est en circulaire cette semaine',
+      'Aucun magasin proche n’a ces articles en spécial. Vérifiez leurs prix normaux directement en magasin ou sur le site des épiceries.'
+    );
   }
 
-  // Indices de magasins dans la matrice de distances (1..N, car 0 = domicile)
-  const allStoreNodes = stores.map((_, i) => i + 1);
+  // Seuls les magasins qui ont au moins un spécial du panier peuvent faire partie d'un trajet utile
+  const candidateNodes = stores
+    .map((store, i) => ({ store, node: i + 1 }))
+    .filter(({ store }) => dealItems.some((item) => item.offersByBanner[store.bannerId]))
+    .map(({ node }) => node);
+
+  // Pour chaque article, le meilleur spécial disponible autour (pour expliquer ce qu'un trajet manque)
+  const bestDealAnywhere = new Map(
+    dealItems.map((item) => {
+      const best = Object.values(item.offersByBanner).sort((a, b) => a.price - b.price)[0];
+      return [item.id, best];
+    })
+  );
 
   const evaluateSubset = (storeNodes) => {
-    const selectedStores = storeNodes.map((nodeIdx) => ({
-      nodeIdx,
-      store: stores[nodeIdx - 1],
-    }));
+    // Deux succursales de la même bannière ont les mêmes spéciaux : inutile de les combiner
+    const banners = storeNodes.map((n) => stores[n - 1].bannerId);
+    if (new Set(banners).size !== banners.length) return null;
 
-    // Assigner chaque article du panier au magasin le moins cher dans ce sous-ensemble
     let groceryCost = 0;
-    let flyerDealsUsed = 0;
     const itemsByStoreNode = new Map(storeNodes.map((n) => [n, []]));
+    const missingDeals = [];
 
-    for (const item of enrichedBasket) {
+    for (const item of dealItems) {
       let bestChoice = null;
-
-      for (const { nodeIdx, store } of selectedStores) {
+      for (const nodeIdx of storeNodes) {
+        const store = stores[nodeIdx - 1];
         const offer = item.offersByBanner[store.bannerId];
         if (!offer) continue;
-
-        if (
-          !bestChoice ||
-          offer.price < bestChoice.offer.price - 0.001 ||
-          (Math.abs(offer.price - bestChoice.offer.price) <= 0.001 &&
-            offer.isFlyerDeal &&
-            !bestChoice.offer.isFlyerDeal)
-        ) {
-          bestChoice = { nodeIdx, store, offer };
+        if (!bestChoice || offer.price < bestChoice.offer.price - 0.001) {
+          bestChoice = { nodeIdx, offer };
         }
       }
 
-      if (!bestChoice) continue;
+      if (!bestChoice) {
+        const best = bestDealAnywhere.get(item.id);
+        missingDeals.push({
+          itemId: item.id,
+          label: item.label,
+          bestBannerName: best?.bannerName || null,
+          bestDisplayPrice: best?.displayPrice || null,
+        });
+        continue;
+      }
 
       const lineTotal = round2(bestChoice.offer.price * item.quantity);
       groceryCost += lineTotal;
-      if (bestChoice.offer.isFlyerDeal) flyerDealsUsed++;
-
       itemsByStoreNode.get(bestChoice.nodeIdx).push({
         itemId: item.id,
         label: item.label,
@@ -406,43 +502,31 @@ export function optimizeShoppingPlan({
         unitPrice: bestChoice.offer.price,
         lineTotal,
         displayPrice: bestChoice.offer.displayPrice,
+        unitPriceLabel: bestChoice.offer.unitPriceLabel,
+        packageSize: bestChoice.offer.packageSize,
+        referenceLabel: item.comparison?.referenceLabel || null,
         matchedName: bestChoice.offer.matchedName,
         imageUrl: bestChoice.offer.imageUrl,
-        isFlyerDeal: bestChoice.offer.isFlyerDeal,
-        isEstimatedRegular: bestChoice.offer.isEstimatedRegular,
+        isFlyerDeal: true,
         validTo: bestChoice.offer.validTo,
       });
     }
 
-    // Vérifier que chaque magasin du sous-ensemble fournit au moins 1 article
-    // (sinon un sous-ensemble plus petit fait exactement le même panier pour moins d'essence !)
-    const activeNodes = storeNodes.filter((n) => (itemsByStoreNode.get(n) || []).length > 0);
-    if (activeNodes.length !== storeNodes.length) {
-      return null;
-    }
+    // Chaque magasin du trajet doit servir à au moins un article (sinon un trajet plus court fait pareil)
+    if (storeNodes.some((n) => itemsByStoreNode.get(n).length === 0)) return null;
 
-    // Calcul du trajet optimal (TSP) : Domicile -> Magasins dans le meilleur ordre -> Domicile
-    const tsp = solveExactTSP(activeNodes, distancesKm, durationsMin);
+    const tsp = solveExactTSP(storeNodes, distancesKm, durationsMin);
     const fuelLitres = (tsp.totalDistanceKm * consumptionPer100Km) / 100;
     const fuelCost = round2(fuelLitres * gasPricePerLitre);
-
-    // Temps total = temps de conduite + temps d'arrêt supplémentaire (1er magasin = de base, arrêts suivants = +extraStopMinutes)
-    const extraStopsOverheadMin = Math.max(0, activeNodes.length - 1) * extraStopMinutes;
+    const extraStopsOverheadMin = Math.max(0, storeNodes.length - 1) * extraStopMinutes;
     const totalTripMinutes = round2(tsp.totalDrivingMin + extraStopsOverheadMin);
     const timeCost = round2((totalTripMinutes / 60) * timeValuePerHour);
-
     const totalCost = round2(groceryCost + fuelCost + timeCost);
 
     const orderedStops = tsp.orderedIndices.map((nodeIdx, stopOrder) => {
       const store = stores[nodeIdx - 1];
       const stopItems = itemsByStoreNode.get(nodeIdx) || [];
-      const subtotal = round2(stopItems.reduce((sum, it) => sum + it.lineTotal, 0));
-
-      // Distance de la jambe précédente vers cet arrêt
       const prevNode = stopOrder === 0 ? 0 : tsp.orderedIndices[stopOrder - 1];
-      const legDistanceKm = round2(distancesKm[prevNode][nodeIdx]);
-      const legDurationMin = round2(durationsMin[prevNode][nodeIdx]);
-
       return {
         order: stopOrder + 1,
         bannerId: store.bannerId,
@@ -457,25 +541,24 @@ export function optimizeShoppingPlan({
         lng: store.lng,
         googleMapsUrl: store.googleMapsUrl || null,
         osmUrl: store.osmUrl || null,
-        legDistanceKm,
-        legDurationMin,
+        legDistanceKm: round2(distancesKm[prevNode][nodeIdx]),
+        legDurationMin: round2(durationsMin[prevNode][nodeIdx]),
         itemCount: stopItems.length,
-        subtotal,
+        subtotal: round2(stopItems.reduce((sum, it) => sum + it.lineTotal, 0)),
         items: stopItems,
       };
     });
 
     const lastNode = tsp.orderedIndices[tsp.orderedIndices.length - 1];
-    const returnLegKm = round2(distancesKm[lastNode][0]);
-    const returnLegMin = round2(durationsMin[lastNode][0]);
+    const dealsObtained = dealItems.length - missingDeals.length;
 
     return {
-      id: orderedStops.map((s) => s.bannerId).join('+'),
+      id: orderedStops.map((s) => `${s.bannerId}@${s.lat},${s.lng}`).join('+'),
       storeCount: orderedStops.length,
       storeNames: orderedStops.map((s) => s.bannerName),
       stops: orderedStops,
-      returnLegKm,
-      returnLegMin,
+      returnLegKm: round2(distancesKm[lastNode][0]),
+      returnLegMin: round2(durationsMin[lastNode][0]),
       groceryCost: round2(groceryCost),
       fuelCost,
       fuelLitres: round2(fuelLitres),
@@ -484,140 +567,93 @@ export function optimizeShoppingPlan({
       totalDistanceKm: tsp.totalDistanceKm,
       drivingMinutes: tsp.totalDrivingMin,
       totalTripMinutes,
-      flyerDealsUsed,
-      totalBasketItems: enrichedBasket.length,
+      dealsObtained,
+      dealItemsCount: dealItems.length,
+      missingDeals,
+      isComplete: missingDeals.length === 0,
     };
   };
 
-  // Pour limiter l'explosion combinatoire si N > 10 et k >= 4, on présélectionne les meilleures bannières
-  // tout en évaluant 100% des combinaisons pour k = 1, 2, 3.
+  // Ordre : d'abord les trajets qui obtiennent le plus de spéciaux, puis le coût le plus bas
+  // (à moins de 0,15 $ près, le trajet avec le moins d'arrêts gagne)
+  const compareScenarios = (a, b) => {
+    if (a.missingDeals.length !== b.missingDeals.length) {
+      return a.missingDeals.length - b.missingDeals.length;
+    }
+    const diff = a.totalCost - b.totalCost;
+    if (Math.abs(diff) <= 0.15) return a.storeCount - b.storeCount || diff;
+    return diff;
+  };
+
   const allScenarios = [];
   const bestByStoreCount = {};
+  const maxStoresToTest = Math.min(requestedMaxStores, candidateNodes.length);
 
-  // Classer les magasins par coût en 1 seul magasin pour éventuel préfiltrage à k >= 4
-  const singleStoreScenarios = [];
-  for (const node of allStoreNodes) {
-    const res = evaluateSubset([node]);
-    if (res) {
-      singleStoreScenarios.push({ node, scenario: res });
-      allScenarios.push(res);
-    }
-  }
-  singleStoreScenarios.sort((a, b) => a.scenario.totalCost - b.scenario.totalCost);
+  // Au-delà de 3 arrêts, le nombre de combinaisons explose : on garde alors les 12 magasins
+  // les plus utiles (le plus de spéciaux du panier, puis les plus proches de la maison)
+  const rankedNodes = [...candidateNodes].sort((a, b) => {
+    const dealsA = dealItems.filter((it) => it.offersByBanner[stores[a - 1].bannerId]).length;
+    const dealsB = dealItems.filter((it) => it.offersByBanner[stores[b - 1].bannerId]).length;
+    return dealsB - dealsA || distancesKm[0][a] - distancesKm[0][b];
+  });
 
-  if (singleStoreScenarios.length > 0) {
-    bestByStoreCount[1] = singleStoreScenarios[0].scenario;
-  }
-
-  for (let k = 2; k <= maxStoresToTest; k++) {
-    const candidateNodes =
-      k >= 4 && allStoreNodes.length > 10
-        ? singleStoreScenarios.slice(0, 10).map((s) => s.node)
-        : allStoreNodes;
-
-    const combos = generateCombinations(candidateNodes, k);
+  for (let k = 1; k <= maxStoresToTest; k++) {
+    const pool = k >= 4 && rankedNodes.length > 12 ? rankedNodes.slice(0, 12) : candidateNodes;
     let bestForK = null;
-
-    for (const combo of combos) {
+    for (const combo of generateCombinations(pool, k)) {
       const scenario = evaluateSubset(combo);
       if (!scenario) continue;
       allScenarios.push(scenario);
-
-      if (!bestForK || scenario.totalCost < bestForK.totalCost) {
-        bestForK = scenario;
-      }
+      if (!bestForK || compareScenarios(scenario, bestForK) < 0) bestForK = scenario;
     }
-
-    if (bestForK) {
-      bestByStoreCount[k] = bestForK;
-    }
+    if (bestForK) bestByStoreCount[k] = bestForK;
   }
 
-  // Trier tous les scénarios par coût total réel croissant (tie-break : moins de magasins)
-  allScenarios.sort((a, b) => {
-    const diff = a.totalCost - b.totalCost;
-    if (Math.abs(diff) <= 0.15) {
-      return a.storeCount - b.storeCount || diff;
-    }
-    return diff;
-  });
+  allScenarios.sort(compareScenarios);
+  const bestOverall = allScenarios[0] || null;
+  if (!bestOverall) {
+    return emptyResult('Aucun trajet trouvé', 'Aucune combinaison de magasins proches n’a pu être évaluée.');
+  }
 
-  const bestSingle = bestByStoreCount[1] || allScenarios.find((s) => s.storeCount === 1);
-  const worstSingle = singleStoreScenarios.length
-    ? singleStoreScenarios[singleStoreScenarios.length - 1].scenario
-    : bestSingle;
+  const formatMissing = (missing) =>
+    missing
+      .map((m) => (m.bestBannerName ? `${m.label} (${m.bestBannerName} ${m.bestDisplayPrice})` : m.label))
+      .join(', ');
 
-  const regularPriceBaseline = round2(
-    enrichedBasket.reduce((sum, item) => sum + item.estimatedRegularPrice * item.quantity, 0)
-  );
-
-  // Enrichir chaque scénario avec son verdict de rentabilité vs 1 seul magasin
   const annotateScenario = (sc) => {
-    if (!sc || !bestSingle) return sc;
-    const grocerySavingsVsSingle = round2(bestSingle.groceryCost - sc.groceryCost);
-    const extraFuelVsSingle = round2(sc.fuelCost - bestSingle.fuelCost);
-    const extraTimeCostVsSingle = round2(sc.timeCost - bestSingle.timeCost);
-    const extraDistanceKmVsSingle = round2(sc.totalDistanceKm - bestSingle.totalDistanceKm);
-    const netSavingsVsSingle = round2(bestSingle.totalCost - sc.totalCost);
-    const savingsVsRegular = round2(Math.max(0, regularPriceBaseline - sc.groceryCost));
-
+    if (!sc) return sc;
+    const extraCostVsBest = round2(sc.totalCost - bestOverall.totalCost);
     let verdict;
     let verdictReason;
-
-    if (sc.storeCount === 1) {
-      if (sc.id === bestSingle.id) {
-        verdict = 'baseline';
-        verdictReason = 'Meilleur choix en un seul arrêt (référence).';
-      } else {
-        verdict = 'worse';
-        verdictReason = `Coûte ${Math.abs(netSavingsVsSingle).toFixed(2)} $ de plus que ${bestSingle.storeNames[0]}.`;
-      }
-    } else if (netSavingsVsSingle > 0.25) {
-      verdict = 'profitable';
-      verdictReason = `Rentable : +${grocerySavingsVsSingle.toFixed(2)} $ d'économie en épicerie contre ${extraFuelVsSingle >= 0 ? '+' : ''}${extraFuelVsSingle.toFixed(2)} $ d'essence → gain net de ${netSavingsVsSingle.toFixed(2)} $.`;
-    } else if (netSavingsVsSingle >= -0.25) {
-      verdict = 'neutral';
-      verdictReason = `Quasi équivalent à 1 seul magasin (${netSavingsVsSingle >= 0 ? '+' : ''}${netSavingsVsSingle.toFixed(2)} $) — pas vraiment utile de faire un arrêt supplémentaire.`;
+    if (sc.id === bestOverall.id) {
+      verdict = 'best';
+      verdictReason = sc.isComplete
+        ? `Le moins cher pour obtenir tous les spéciaux de votre panier (${sc.dealsObtained}/${sc.dealItemsCount}).`
+        : `Le meilleur possible avec ${requestedMaxStores} magasin(s) maximum, mais il manque : ${formatMissing(sc.missingDeals)}.`;
+    } else if (sc.missingDeals.length > bestOverall.missingDeals.length) {
+      verdict = 'incomplete';
+      verdictReason = `Il manque ${sc.missingDeals.length} spécial(aux) : ${formatMissing(sc.missingDeals)}.`;
     } else {
-      verdict = 'not_profitable';
-      verdictReason = `Non rentable : l'essence et le détour annulent le rabais (perte nette de ${Math.abs(netSavingsVsSingle).toFixed(2)} $ par rapport à ${bestSingle.storeNames[0]}).`;
+      verdict = 'more_expensive';
+      verdictReason = `Mêmes spéciaux, mais ${extraCostVsBest.toFixed(2)} $ de plus que le meilleur trajet (circulaires + essence).`;
     }
-
-    return {
-      ...sc,
-      comparisonVsSingle: {
-        referenceStore: bestSingle.storeNames[0],
-        grocerySavingsVsSingle,
-        extraFuelVsSingle,
-        extraTimeCostVsSingle,
-        extraDistanceKmVsSingle,
-        netSavingsVsSingle,
-        savingsVsRegular,
-        verdict,
-        verdictReason,
-      },
-    };
+    return { ...sc, comparison: { verdict, verdictReason, extraCostVsBest } };
   };
 
+  const annotatedAll = allScenarios.map(annotateScenario);
   const annotatedByStoreCount = {};
   for (const [k, sc] of Object.entries(bestByStoreCount)) {
     annotatedByStoreCount[k] = annotateScenario(sc);
   }
 
-  const annotatedAll = allScenarios.map(annotateScenario);
-  const bestOverall = annotatedAll[0] || null;
-
-  // Sélectionner un top diversifié d'alternatives (le meilleur global + meilleur par nombre de magasins + autres bons choix)
   const topAlternatives = [];
   const seenIds = new Set();
-
   const pushUnique = (sc) => {
     if (!sc || seenIds.has(sc.id)) return;
     seenIds.add(sc.id);
     topAlternatives.push(sc);
   };
-
-  pushUnique(bestOverall);
+  pushUnique(annotatedAll[0]);
   for (const k of Object.keys(annotatedByStoreCount).sort((a, b) => Number(a) - Number(b))) {
     pushUnique(annotatedByStoreCount[k]);
   }
@@ -626,54 +662,35 @@ export function optimizeShoppingPlan({
     pushUnique(sc);
   }
 
-  // Générer le résumé décisionnel clair en français
-  let headline = '';
-  let explanation = '';
-
-  if (bestOverall && bestSingle) {
-    if (bestOverall.storeCount === 1) {
-      const best2 = annotatedByStoreCount[2];
-      headline = `Achetez tout chez ${bestOverall.storeNames[0]} (1 seul magasin)`;
-      if (best2) {
-        explanation =
-          `Faire un seul arrêt chez ${bestOverall.storeNames[0]} est le choix le plus rentable (${bestOverall.totalCost.toFixed(2)} $ tout inclus). ` +
-          `Diviser votre panier en 2 magasins (${best2.storeNames.join(' + ')}) ne ferait économiser que ${best2.comparisonVsSingle.grocerySavingsVsSingle.toFixed(2)} $ en épicerie ` +
-          `pour ${best2.comparisonVsSingle.extraFuelVsSingle.toFixed(2)} $ d'essence supplémentaire.`;
-      } else {
-        explanation = `Un seul arrêt chez ${bestOverall.storeNames[0]} minimise votre coût total (${bestOverall.totalCost.toFixed(2)} $, essence incluse).`;
-      }
-    } else {
-      const cmp = bestOverall.comparisonVsSingle;
-      headline = `Optez pour ${bestOverall.storeCount} magasins : ${bestOverall.storeNames.join(' + ')}`;
-      explanation =
-        `Diviser votre panier en ${bestOverall.storeCount} arrêts est rentable ! ` +
-        `Vous économisez ${cmp.grocerySavingsVsSingle.toFixed(2)} $ sur vos courses pour ${cmp.extraFuelVsSingle >= 0 ? '+' : ''}${cmp.extraFuelVsSingle.toFixed(2)} $ d'essence ` +
-        `(${bestOverall.totalDistanceKm.toFixed(1)} km aller-retour), soit un gain net réel de ${cmp.netSavingsVsSingle.toFixed(2)} $ ` +
-        `par rapport au meilleur choix en un seul magasin (${bestSingle.storeNames[0]}).`;
-    }
+  const best = annotatedAll[0];
+  const stopsText =
+    best.storeCount === 1 ? `chez ${best.storeNames[0]}` : `en ${best.storeCount} arrêts : ${best.storeNames.join(' → ')}`;
+  const headline =
+    best.storeCount === 1
+      ? `Meilleur trajet : tout chez ${best.storeNames[0]}`
+      : `Meilleur trajet : ${best.storeNames.join(' + ')}`;
+  let explanation =
+    `${best.dealsObtained} article(s) en spécial ${stopsText}, pour ${best.groceryCost.toFixed(2)} $ ` +
+    `+ ${best.fuelCost.toFixed(2)} $ d’essence (${best.totalDistanceKm.toFixed(1)} km aller-retour). ` +
+    `${allScenarios.length} combinaisons de magasins comparées.`;
+  if (!best.isComplete) {
+    explanation += ` Avec ${requestedMaxStores} magasin(s) maximum, impossible d’obtenir tous les spéciaux : il manque ${formatMissing(best.missingDeals)}.`;
+  }
+  if (noDealItems.length) {
+    explanation += ` ${noDealItems.length} article(s) sans spécial cette semaine ne sont pas comptés.`;
   }
 
   return {
-    bestOverall,
+    bestOverall: best,
     bestByStoreCount: annotatedByStoreCount,
     topAlternatives,
-    allSingleStores: singleStoreScenarios.map((s) => annotateScenario(s.scenario)),
     summary: {
       headline,
       explanation,
-      regularPriceBaseline,
-      savingsVsWorstSingle:
-        bestOverall && worstSingle ? round2(Math.max(0, worstSingle.totalCost - bestOverall.totalCost)) : 0,
-      worstSingleStoreName: worstSingle?.storeNames?.[0] || null,
-      worstSingleTotalCost: worstSingle?.totalCost || null,
+      dealItemsCount: dealItems.length,
+      noDealItems,
       evaluatedCombinations: allScenarios.length,
-      settingsUsed: {
-        gasPricePerLitre,
-        consumptionPer100Km,
-        timeValuePerHour,
-        extraStopMinutes,
-        maxStores: maxStoresToTest,
-      },
+      settingsUsed,
     },
   };
 }

@@ -1,12 +1,17 @@
 import { GROCERY_BANNERS, normalizeBannerId } from '../data/montrealStores.js';
 import { categorizeItem } from '../data/catalogPresets.js';
+import { parseMeasure, formatUnitPrice } from './unitPrice.js';
+
+/** Prix unitaire lisible d'après le nom et l'unité (sans le détail Flipp). */
+function unitPriceLabelFor(name, price, unit, postText) {
+  return formatUnitPrice(parseMeasure({ name, price, unit, postText }));
+}
 
 const FLIPP_BASE = 'https://backflipp.wishabi.com/flipp';
 const CACHE_TTL_MS = 20 * 60 * 1000; // 20 minutes
 
 const flyersCache = new Map();
 const searchCache = new Map();
-let epilysFlyerCache = null;
 
 function sanitizePostalCode(postalCode = 'H2X1Y4') {
   const cleaned = String(postalCode || 'H2X1Y4')
@@ -213,6 +218,7 @@ export async function getWeeklyFlyersCatalog(postalCode, { forceRefresh = false 
         bundleQty: parsedPrice.bundleQty,
         unit: parsedPrice.unit,
         displayPrice: parsedPrice.displayPrice,
+        unitPriceLabel: unitPriceLabelFor(raw.name, parsedPrice.unitPrice, parsedPrice.unit, parsedPrice.postText),
         originalPrice: raw.original_price || null,
         discountPercent: raw.discount || null,
         saleStory: raw.sale_story || null,
@@ -309,6 +315,7 @@ export async function searchFlippItems(postalCode, query) {
       bundleQty: parsedPrice.bundleQty,
       unit: parsedPrice.unit,
       displayPrice: parsedPrice.displayPrice,
+      unitPriceLabel: unitPriceLabelFor(raw.name, parsedPrice.unitPrice, parsedPrice.unit, parsedPrice.postText),
       originalPrice: raw.original_price || null,
       discountPercent:
         raw.original_price && raw.original_price > parsedPrice.unitPrice
@@ -329,61 +336,80 @@ export async function searchFlippItems(postalCode, query) {
 }
 
 /**
- * Récupère en direct les pages de la circulaire hebdomadaire de Marché Épilys
- * depuis Circulaires.com (Épilys publie sa circulaire en images chaque semaine).
+ * Bannières qui publient leur circulaire en images sur Circulaires.com (non indexées dans Flipp).
+ * `sname` = identifiant de la bannière sur Circulaires.com, `str` = identifiant de succursale (repli).
  */
-export async function getEpilysFlyerPages({ forceRefresh = false } = {}) {
-  if (!forceRefresh && epilysFlyerCache && Date.now() - epilysFlyerCache.fetchedAt < CACHE_TTL_MS) {
-    return epilysFlyerCache.data;
+export const IMAGE_FLYER_SOURCES = {
+  epilys: { sname: 'marche-epilys', str: '4490037' },
+  atlas: { sname: 'marche-atlas', str: '4491549' },
+};
+
+const imageFlyerCache = new Map();
+const CIRC_UA = { 'User-Agent': 'Mozilla/5.0 (compatible; PanierMalinMTL/1.0)' };
+
+/**
+ * Récupère en direct les pages de la circulaire hebdomadaire d'une bannière publiée
+ * en images sur Circulaires.com (Marché Épilys, Marché Atlas...).
+ */
+export async function getImageFlyerPages(bannerId, { forceRefresh = false } = {}) {
+  const source = IMAGE_FLYER_SOURCES[bannerId];
+  if (!source) throw new Error(`Aucune circulaire en images pour la bannière « ${bannerId} »`);
+
+  const cached = imageFlyerCache.get(bannerId);
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+    return cached.data;
   }
 
-  const indexUrl =
-    'https://circulaires.com/b/flyers.do?ref=circulaires.com&n=&sname=marche-epilys&region=&str=4490037';
+  const { sname, str } = source;
+  const storePageUrl = `https://www.circulaires.com/${sname}/`;
+  const fallbackIndexUrl = `https://circulaires.com/b/flyers.do?ref=circulaires.com&n=g&sname=${sname}&region=&str=${str}`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10000);
+  const timer = setTimeout(() => controller.abort(), 12000);
+  const get = async (url) => {
+    const res = await fetch(url, { signal: controller.signal, headers: CIRC_UA });
+    if (!res.ok) throw new Error(`HTTP ${res.status} pour ${url}`);
+    return res.text();
+  };
 
   try {
-    const res1 = await fetch(indexUrl, {
-      signal: controller.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; PanierMalinMTL/1.0)' },
-    });
-    if (!res1.ok) throw new Error(`HTTP ${res1.status}`);
-    const html1 = await res1.text();
+    // 1) La page de la bannière pointe vers la circulaire active (str à jour)
+    let indexUrl = fallbackIndexUrl;
+    try {
+      const storeHtml = await get(storePageUrl);
+      const link = storeHtml.match(/href="(https:\/\/circulaires\.com\/b\/flyers\.do[^"]+)"/i)?.[1];
+      if (link) indexUrl = link.replace(/&amp;/g, '&');
+    } catch {
+      // on garde l'URL de repli
+    }
 
-    const viewerHref = html1.match(/href="(\.\/\?[^"]+)"/)?.[1];
-    const dateRange = html1.match(/class="fdate"[^>]*>([^<]+)</i)?.[1]?.trim() || null;
+    // 2) Index de la circulaire -> lien vers la visionneuse + dates
+    const html1 = await get(indexUrl);
+    const viewerHref = html1.match(/href="(\.\/\?[^"]+)"/)?.[1]?.replace(/&amp;/g, '&');
+    let validText = html1.match(/class="fdate"[^>]*>([^<]+)</i)?.[1]?.replace(/\s+/g, ' ').trim() || null;
 
-    let pages = [];
-    let validText = dateRange;
-    let viewerUrl = indexUrl;
-
+    // 3) Visionneuse -> images des pages
+    const pages = [];
+    let viewerUrl = storePageUrl;
     if (viewerHref) {
       viewerUrl = `https://circulaires.com/b/${viewerHref.replace(/^\.\//, '')}`;
-      const res2 = await fetch(viewerUrl, {
-        signal: controller.signal,
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; PanierMalinMTL/1.0)' },
-      });
-      if (res2.ok) {
-        const html2 = await res2.text();
-        const validMatch = html2.match(/class="valide"[^>]*>([^<]+)</i)?.[1]?.trim();
-        if (validMatch) validText = validMatch;
+      const html2 = await get(viewerUrl);
+      const validMatch = html2.match(/class="valide"[^>]*>([^<]+)</i)?.[1]?.trim();
+      if (validMatch) validText = validMatch;
 
-        const imgMatches = [...html2.matchAll(/<img[^>]+src="(\.\/marche-epilys\/[^"]+)"/gi)];
-        const seen = new Set();
-        for (const m of imgMatches) {
-          const rel = m[1].replace(/^\.\//, '');
-          const abs = `https://circulaires.com/b/${rel}`;
-          if (!seen.has(abs)) {
-            seen.add(abs);
-            pages.push(abs);
-          }
+      const imgRe = new RegExp(`<img[^>]+src="(\./${sname}/[^"]+)"`, 'gi');
+      const seen = new Set();
+      for (const m of html2.matchAll(imgRe)) {
+        const abs = `https://circulaires.com/b/${m[1].replace(/^\.\//, '')}`;
+        if (!seen.has(abs)) {
+          seen.add(abs);
+          pages.push(abs);
         }
       }
     }
 
     const data = {
-      bannerId: 'epilys',
-      bannerName: 'Marché Épilys',
+      bannerId,
+      bannerName: GROCERY_BANNERS[bannerId]?.name || bannerId,
       source: 'Circulaires.com (en direct)',
       viewerUrl,
       validText: validText || 'Circulaire de la semaine',
@@ -391,9 +417,53 @@ export async function getEpilysFlyerPages({ forceRefresh = false } = {}) {
       fetchedAt: new Date().toISOString(),
     };
 
-    epilysFlyerCache = { fetchedAt: Date.now(), data };
+    imageFlyerCache.set(bannerId, { fetchedAt: Date.now(), data });
     return data;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Compatibilité : ancienne fonction dédiée à Épilys. */
+export function getEpilysFlyerPages(options) {
+  return getImageFlyerPages('epilys', options);
+}
+
+// --- Détails d'articles Flipp (format et unité de prix) ---------------------------------
+// Le détail d'un article donne `price_text` (« /lb ») et `description` (« 454 g », « 18 un. »),
+// absents des circulaires complètes. On ne le demande que pour les offres utiles au panier.
+const itemDetailCache = new Map(); // id -> { fetchedAt, data }
+const DETAIL_TTL_MS = 12 * 60 * 60 * 1000;
+
+async function fetchItemDetail(id) {
+  const cached = itemDetailCache.get(id);
+  if (cached && Date.now() - cached.fetchedAt < DETAIL_TTL_MS) return cached.data;
+  try {
+    const payload = await fetchJsonWithTimeout(`${FLIPP_BASE}/items/${encodeURIComponent(id)}?locale=fr-ca`, 6000);
+    const it = payload.item || payload;
+    const data = {
+      priceText: it.price_text || it.post_price_text || null,
+      description: it.description || null,
+    };
+    itemDetailCache.set(id, { fetchedAt: Date.now(), data });
+    return data;
+  } catch {
+    return null; // sans détail, on se rabat sur le nom de l'offre
+  }
+}
+
+/** Détails de plusieurs articles Flipp (8 requêtes en parallèle au maximum). */
+export async function getFlippItemDetails(ids, { concurrency = 8 } = {}) {
+  const unique = [...new Set(ids.filter(Boolean).map(String))];
+  const result = new Map();
+  let next = 0;
+  const worker = async () => {
+    while (next < unique.length) {
+      const id = unique[next++];
+      const detail = await fetchItemDetail(id);
+      if (detail) result.set(id, detail);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, unique.length) }, worker));
+  return result;
 }

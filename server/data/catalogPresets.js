@@ -48,8 +48,10 @@ export function categorizeItem(name = '', l1 = '', l2 = '') {
     if (rx.test(name)) return 'laitier';
   }
   // Avoid classifying "jus d'orange" or "tarte aux pommes" as fresh fruit
-  const isBeverageOrPastry = /\b(jus|boisson|nectar|tarte|gateau|gâteau|biscuit|bonbon|confiture|sirop|croustille|chips|soupe|sauce|pates|pâtes|pizza)\b/i.test(name);
+  const isBeverageOrPastry = /\b(jus|boisson|nectar|tarte|gateau|gâteau|biscuit|bonbon|confiture|sirop|croustille|chips|soupe|sauce|pates|pâtes|pizza|frites?|fries|puree|purée|dauphinoise)\b/i.test(name);
   if (!isBeverageOrPastry) {
+    // « pommes de terre » / « patates » avant les fruits : sinon « pommes » les classe comme fruits
+    if (/\b(pommes? de terre|patates?|potato(es)?)\b/i.test(name)) return 'legumes';
     for (const rx of CATEGORY_PATTERNS.fruits) {
       if (rx.test(name)) return 'fruits';
     }

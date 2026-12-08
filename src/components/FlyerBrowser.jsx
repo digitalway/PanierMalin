@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { Search, Plus, Tag, Loader2, Calendar, Filter, CheckCircle2, Sparkles, Newspaper } from 'lucide-react';
 import { api } from '../api/client.js';
+import { IMAGE_FLYER_BANNERS } from './ImageFlyerModal.jsx';
 
 function formatShortDate(iso) {
   if (!iso) return null;
@@ -22,7 +23,7 @@ export default function FlyerBrowser({
   basket,
   onAddToBasket,
   customBannerDeals = [],
-  onOpenEpilysFlyer,
+  onOpenImageFlyer,
 }) {
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [selectedBanner, setSelectedBanner] = useState('all');
@@ -108,21 +109,24 @@ export default function FlyerBrowser({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {onOpenEpilysFlyer && (
-              <button
-                type="button"
-                onClick={onOpenEpilysFlyer}
-                className="inline-flex items-center gap-1.5 rounded-full bg-teal-600 px-3 py-1 text-[11px] font-bold text-white shadow-sm transition hover:bg-teal-700"
-              >
-                <Newspaper className="h-3.5 w-3.5" />
-                Circulaire Marché Épilys
-                {customBannerDeals.filter((d) => d.bannerId === 'epilys').length > 0 && (
-                  <span className="rounded-full bg-white/25 px-1.5 py-0.2 text-[10px]">
-                    {customBannerDeals.filter((d) => d.bannerId === 'epilys').length}
-                  </span>
-                )}
-              </button>
-            )}
+            {onOpenImageFlyer &&
+              Object.entries(IMAGE_FLYER_BANNERS).map(([bannerId, cfg]) => {
+                const dealCount = customBannerDeals.filter((d) => d.bannerId === bannerId).length;
+                return (
+                  <button
+                    key={bannerId}
+                    type="button"
+                    onClick={() => onOpenImageFlyer(bannerId)}
+                    className={`inline-flex items-center gap-1.5 rounded-full ${cfg.theme.button} px-3 py-1 text-[11px] font-bold text-white shadow-sm transition`}
+                  >
+                    <Newspaper className="h-3.5 w-3.5" />
+                    Circulaire {cfg.name}
+                    {dealCount > 0 && (
+                      <span className="rounded-full bg-white/25 px-1.5 py-0.2 text-[10px]">{dealCount}</span>
+                    )}
+                  </button>
+                );
+              })}
             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
               <Sparkles className="h-3 w-3" />
               Flipp & Circulaires en direct
@@ -367,6 +371,30 @@ export default function FlyerBrowser({
                         </div>
                         {item.bundleQty > 1 && (
                           <p className="text-[11px] font-medium text-amber-700">{item.displayPrice}</p>
+                        )}
+                        {item.unitPriceLabel && (
+                          <p className="text-[11px] font-semibold text-slate-500">{item.unitPriceLabel}</p>
+                        )}
+                        {item.source === 'vision_flyer' && (
+                          <p
+                            className="mt-1 text-[10px] text-slate-400"
+                            title="Prix lu automatiquement sur l’image de la circulaire : vérifiez-le sur la page."
+                          >
+                            Lu automatiquement sur la circulaire
+                            {item.flyerPageUrl && (
+                              <>
+                                {' · '}
+                                <a
+                                  href={item.flyerPageUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="underline hover:text-slate-600"
+                                >
+                                  voir la page
+                                </a>
+                              </>
+                            )}
+                          </p>
                         )}
                       </div>
                     </div>

@@ -4,7 +4,7 @@ import SetupBar from './components/SetupBar.jsx';
 import FlyerBrowser from './components/FlyerBrowser.jsx';
 import BasketPanel from './components/BasketPanel.jsx';
 import ResultsDashboard from './components/ResultsDashboard.jsx';
-import EpilysFlyerModal from './components/EpilysFlyerModal.jsx';
+import ImageFlyerModal from './components/ImageFlyerModal.jsx';
 import { api } from './api/client.js';
 
 const DEFAULT_ORIGIN = {
@@ -40,6 +40,7 @@ export default function App() {
     locationPresets: [],
     categories: [],
     quickStaples: [],
+    groceryList: [],
     sampleBaskets: [],
     banners: [],
   });
@@ -50,7 +51,7 @@ export default function App() {
   const [excludedBanners, setExcludedBanners] = useState(() => loadSaved('pm_excluded', []));
   const [customBannerDeals, setCustomBannerDeals] = useState(() => loadSaved('pm_custom_deals', []));
   const [customStoreOverrides, setCustomStoreOverrides] = useState({});
-  const [showEpilysModal, setShowEpilysModal] = useState(false);
+  const [imageFlyerBanner, setImageFlyerBanner] = useState(null); // 'epilys' | 'atlas' | null
 
   const [nearbyStores, setNearbyStores] = useState([]);
   const [flyersData, setFlyersData] = useState(null);
@@ -102,22 +103,35 @@ export default function App() {
   }, []);
 
   // Charger les circulaires en direct quand le code postal change
-  const loadFlyers = useCallback(async (postalCode, forceRefresh = false) => {
-    setLoadingFlyers(true);
-    setFlyersError(null);
+  const loadFlyers = useCallback(async (postalCode, forceRefresh = false, { silent = false } = {}) => {
+    if (!silent) {
+      setLoadingFlyers(true);
+      setFlyersError(null);
+    }
     try {
       const data = await api.getFlyers(postalCode || 'H2W1S8', forceRefresh);
       setFlyersData(data);
     } catch (err) {
-      setFlyersError(err.message || 'Impossible de récupérer les circulaires en ligne.');
+      if (!silent) setFlyersError(err.message || 'Impossible de récupérer les circulaires en ligne.');
     } finally {
-      setLoadingFlyers(false);
+      if (!silent) setLoadingFlyers(false);
     }
   }, []);
 
   useEffect(() => {
     loadFlyers(origin.postalCode, false);
   }, [origin.postalCode, loadFlyers]);
+
+  // Les spéciaux des circulaires en images (Épilys, Atlas) sont lus en arrière-plan par le serveur :
+  // tant qu'une lecture est en cours, on recharge discrètement le catalogue toutes les 20 s.
+  const imageFlyerRunning = Object.values(flyersData?.imageFlyerStatus || {}).some(
+    (st) => st.state === 'running'
+  );
+  useEffect(() => {
+    if (!imageFlyerRunning) return undefined;
+    const timer = setTimeout(() => loadFlyers(origin.postalCode, false, { silent: true }), 20000);
+    return () => clearTimeout(timer);
+  }, [imageFlyerRunning, flyersData, origin.postalCode, loadFlyers]);
 
   // Charger les succursales les plus proches quand l'adresse de départ change
   useEffect(() => {
@@ -298,7 +312,7 @@ export default function App() {
                 basket={basket}
                 onAddToBasket={handleAddToBasket}
                 customBannerDeals={customBannerDeals}
-                onOpenEpilysFlyer={() => setShowEpilysModal(true)}
+                onOpenImageFlyer={(bannerId) => setImageFlyerBanner(bannerId)}
               />
             </div>
 
@@ -306,6 +320,7 @@ export default function App() {
               <BasketPanel
                 basket={basket}
                 sampleBaskets={meta.sampleBaskets || []}
+                groceryList={meta.groceryList || []}
                 onAddToBasket={handleAddToBasket}
                 onUpdateQty={handleUpdateQty}
                 onRemoveItem={handleRemoveItem}
@@ -328,9 +343,10 @@ export default function App() {
         )}
       </main>
 
-      <EpilysFlyerModal
-        isOpen={showEpilysModal}
-        onClose={() => setShowEpilysModal(false)}
+      <ImageFlyerModal
+        bannerId={imageFlyerBanner}
+        isOpen={Boolean(imageFlyerBanner)}
+        onClose={() => setImageFlyerBanner(null)}
         customDeals={customBannerDeals}
         onAddCustomDeal={handleAddCustomDeal}
         onRemoveCustomDeal={handleRemoveCustomDeal}

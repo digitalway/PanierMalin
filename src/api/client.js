@@ -21,8 +21,8 @@ export const api = {
     request(`/flyers?postalCode=${encodeURIComponent(postalCode)}&refresh=${refresh}`),
   searchFlyers: (postalCode, q) =>
     request(`/search?postalCode=${encodeURIComponent(postalCode)}&q=${encodeURIComponent(q)}`),
-  getEpilysFlyer: (refresh = false) =>
-    request(`/epilys-flyer?refresh=${refresh}`),
+  getImageFlyer: (bannerId, refresh = false) =>
+    request(`/image-flyer/${encodeURIComponent(bannerId)}?refresh=${refresh}`),
   optimize: (payload) =>
     request('/optimize', {
       method: 'POST',

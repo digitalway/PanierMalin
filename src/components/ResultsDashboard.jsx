@@ -35,37 +35,44 @@ function VerdictBadge({ scenario, isChampion }) {
       </span>
     );
   }
-  const v = scenario?.comparisonVsSingle?.verdict;
-  const net = scenario?.comparisonVsSingle?.netSavingsVsSingle ?? 0;
-
-  if (v === 'baseline') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
-        Référence 1 magasin
-      </span>
-    );
-  }
-  if (v === 'profitable') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
-        <CheckCircle2 className="h-3 w-3" />
-        Rentable (+{net.toFixed(2)} $)
-      </span>
-    );
-  }
-  if (v === 'neutral') {
+  const cmp = scenario?.comparison;
+  if (!cmp) return null;
+  if (cmp.verdict === 'incomplete') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
         <MinusCircle className="h-3 w-3" />
-        Équivalent ({net >= 0 ? '+' : ''}{net.toFixed(2)} $)
+        {scenario.missingDeals.length} spécial(aux) manqué(s)
       </span>
     );
   }
   return (
     <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-800">
-      <XCircle className="h-3 w-3" />
-      Non rentable ({net.toFixed(2)} $)
+      <XCircle className="h-3 w-3" />+{cmp.extraCostVsBest.toFixed(2)} $
     </span>
+  );
+}
+
+function NoDealItemsBox({ items }) {
+  if (!items?.length) return null;
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+      <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+        <Info className="h-4 w-4 text-slate-400" />
+        Sans spécial cette semaine ({items.length})
+      </h3>
+      <p className="mt-0.5 text-xs text-slate-500">
+        Aucun magasin proche n’a ces articles en circulaire. Ils ne sont pas comptés dans le trajet ni dans les
+        totaux : vérifiez leur prix en magasin ou sur le site de l’épicerie.
+      </p>
+      <div className="mt-2.5 flex flex-wrap gap-1.5">
+        {items.map((it) => (
+          <span key={it.id} className="rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
+            {it.quantity > 1 ? `${it.quantity}× ` : ''}
+            {it.label}
+          </span>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -111,8 +118,10 @@ export default function ResultsDashboard({
 
   if (!bestOverall) {
     return (
+      <div className="space-y-4">
       <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">
-        <p className="text-base font-semibold text-slate-800">Aucun résultat disponible.</p>
+        <p className="text-base font-semibold text-slate-800">{summary?.headline || 'Aucun résultat disponible.'}</p>
+        {summary?.explanation && <p className="mt-1 text-sm text-slate-500">{summary.explanation}</p>}
         <button
           type="button"
           onClick={onBackToShop}
@@ -120,6 +129,8 @@ export default function ResultsDashboard({
         >
           Retour au panier
         </button>
+      </div>
+      <NoDealItemsBox items={summary?.noDealItems} />
       </div>
     );
   }
@@ -158,7 +169,19 @@ export default function ResultsDashboard({
     .slice(0, 6);
 
   // Bannières principales à afficher dans le tableau comparatif (max 6 meilleures)
-  const tableStores = storesEvaluated.slice(0, 6);
+  // Une colonne par bannière : celles du meilleur trajet d'abord, puis celles qui ont le plus de spéciaux du panier
+  const dealCountByBanner = (bannerId) =>
+    enrichedBasket.filter((item) => item.offersByBanner[bannerId]).length;
+  const tableStores = [];
+  const tableBannerIds = new Set();
+  for (const st of [
+    ...bestOverall.stops.map((stop) => storesEvaluated.find((s) => s.bannerId === stop.bannerId)).filter(Boolean),
+    ...[...storesEvaluated].sort((a, b) => dealCountByBanner(b.bannerId) - dealCountByBanner(a.bannerId)),
+  ]) {
+    if (tableStores.length >= 6 || tableBannerIds.has(st.bannerId)) continue;
+    tableBannerIds.add(st.bannerId);
+    tableStores.push(st);
+  }
 
   return (
     <div className="space-y-6">
@@ -192,13 +215,17 @@ export default function ResultsDashboard({
           <div className="max-w-2xl">
             <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-bold uppercase tracking-wider text-emerald-50 backdrop-blur">
               <Trophy className="h-3.5 w-3.5 text-amber-300" />
-              Meilleur choix mathématique (épicerie + essence incluses)
+              Meilleur trajet selon les circulaires (spéciaux + essence)
             </div>
             <h2 className="mt-3 text-2xl font-extrabold tracking-tight sm:text-3xl">
               {summary.headline}
             </h2>
             <p className="mt-2 text-sm leading-relaxed text-emerald-50/95">
               {summary.explanation}
+            </p>
+            <p className="mt-1.5 text-xs text-emerald-100/80">
+              Les magasins sont comparés au prix unitaire ($/kg, $/L ou $/unité). Pour additionner les articles avec
+              l’essence, chaque article est compté pour une quantité de référence (son format le plus courant).
             </p>
             {bestGoogleMapsUrl && (
               <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -235,16 +262,11 @@ export default function ResultsDashboard({
 
           <div className="rounded-2xl bg-white/15 px-5 py-4 text-right backdrop-blur">
             <p className="text-xs font-semibold uppercase tracking-wide text-emerald-100">
-              Coût total tout inclus
+              Spéciaux + essence
             </p>
             <p className="mt-1 text-4xl font-extrabold tracking-tight">
               {bestOverall.totalCost.toFixed(2)} $
             </p>
-            {summary.savingsVsWorstSingle > 0 && (
-              <p className="mt-1 text-xs font-medium text-amber-200">
-                Économisez {summary.savingsVsWorstSingle.toFixed(2)} $ vs {summary.worstSingleStoreName}
-              </p>
-            )}
           </div>
         </div>
 
@@ -253,11 +275,11 @@ export default function ResultsDashboard({
           <div className="rounded-2xl bg-white/10 p-3.5 backdrop-blur">
             <p className="flex items-center gap-1.5 text-xs text-emerald-100">
               <ShoppingBag className="h-3.5 w-3.5" />
-              Panier d’épicerie
+              Articles en spécial
             </p>
             <p className="mt-1 text-xl font-extrabold">{bestOverall.groceryCost.toFixed(2)} $</p>
             <p className="text-[11px] text-emerald-100/80">
-              {bestOverall.flyerDealsUsed}/{bestOverall.totalBasketItems} articles en spécial circulaire
+              {bestOverall.dealsObtained}/{bestOverall.dealItemsCount} spéciaux obtenus
             </p>
           </div>
 
@@ -288,26 +310,22 @@ export default function ResultsDashboard({
           <div className="rounded-2xl bg-white/10 p-3.5 backdrop-blur">
             <p className="flex items-center gap-1.5 text-xs text-emerald-100">
               <Sparkles className="h-3.5 w-3.5" />
-              Gain net vs 1 magasin
+              Sans spécial
             </p>
-            <p className="mt-1 text-xl font-extrabold">
-              {bestOverall.storeCount === 1
-                ? 'Optimal en 1 arrêt'
-                : `+${bestOverall.comparisonVsSingle.netSavingsVsSingle.toFixed(2)} $`}
-            </p>
-            <p className="text-[11px] text-emerald-100/80">
-              vs {bestOverall.comparisonVsSingle.referenceStore} seul
-            </p>
+            <p className="mt-1 text-xl font-extrabold">{summary.noDealItems.length} article(s)</p>
+            <p className="text-[11px] text-emerald-100/80">prix à vérifier, non comptés</p>
           </div>
         </div>
       </div>
 
-      {/* VERDICT : 1 MAGASIN VS 2 VS 3 VS 4 MAGASINS */}
+      <NoDealItemsBox items={summary.noDealItems} />
+
+      {/* MEILLEUR TRAJET POUR 1, 2, 3, 4 MAGASINS */}
       <div>
         <div className="mb-3 flex items-center justify-between">
           <div>
             <h3 className="text-base font-bold text-slate-900">
-              Est-ce rentable de faire plusieurs magasins ? (Comparaison 1, 2, 3+ arrêts)
+              Meilleur trajet pour chaque nombre d’arrêts
             </h3>
             <p className="text-xs text-slate-500">
               Cliquez sur un scénario pour voir sa liste d’achat par magasin et son trajet exact sur la carte.
@@ -321,7 +339,7 @@ export default function ResultsDashboard({
             if (!sc) return null;
             const isChampion = sc.id === bestOverall.id;
             const isSelected = sc.id === activeScenario.id;
-            const cmp = sc.comparisonVsSingle;
+            const cmp = sc.comparison;
 
             return (
               <button
@@ -348,14 +366,14 @@ export default function ResultsDashboard({
 
                   <div className="mt-3 flex items-baseline justify-between border-y border-slate-100 py-2.5">
                     <div>
-                      <p className="text-[11px] text-slate-500">Total tout inclus</p>
+                      <p className="text-[11px] text-slate-500">Spéciaux + essence</p>
                       <p className="text-2xl font-extrabold text-slate-900">
                         {sc.totalCost.toFixed(2)} $
                       </p>
                     </div>
                     <div className="text-right text-xs text-slate-600">
                       <p>
-                        Épicerie : <strong>{sc.groceryCost.toFixed(2)} $</strong>
+                        Spéciaux ({sc.dealsObtained}/{sc.dealItemsCount}) : <strong>{sc.groceryCost.toFixed(2)} $</strong>
                       </p>
                       <p>
                         Essence : <strong>{sc.fuelCost.toFixed(2)} $</strong> ({sc.totalDistanceKm.toFixed(1)} km)
@@ -423,7 +441,7 @@ export default function ResultsDashboard({
                           </span>
                         </p>
                         <p className="text-[11px] text-slate-500">
-                          Épicerie {alt.groceryCost.toFixed(2)} $ + Essence {alt.fuelCost.toFixed(2)} $ ·{' '}
+                          Spéciaux {alt.groceryCost.toFixed(2)} $ + Essence {alt.fuelCost.toFixed(2)} $ ·{' '}
                           {alt.totalDistanceKm.toFixed(1)} km
                         </p>
                       </div>
@@ -435,6 +453,8 @@ export default function ResultsDashboard({
                       <p className="text-[11px] font-semibold text-slate-500">
                         {isChamp ? (
                           <span className="text-emerald-600">Meilleur prix</span>
+                        ) : alt.comparison?.verdict === 'incomplete' ? (
+                          <span className="text-amber-700">{alt.missingDeals.length} spécial(aux) manqué(s)</span>
                         ) : (
                           `+${diffFromBest.toFixed(2)} $`
                         )}
@@ -483,7 +503,7 @@ export default function ResultsDashboard({
               {/* Arrêts */}
               {activeScenario.stops.map((stop) => (
                 <div
-                  key={stop.bannerId}
+                  key={`${stop.bannerId}-${stop.order}`}
                   className="overflow-hidden rounded-2xl border border-slate-200 bg-white"
                 >
                   <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3.5 py-2.5">
@@ -546,15 +566,9 @@ export default function ResultsDashboard({
                               {it.quantity}× {it.label}
                             </p>
                             <div className="flex items-center gap-1.5">
-                              {it.isFlyerDeal ? (
-                                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                                  Circulaire
-                                </span>
-                              ) : (
-                                <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
-                                  ~Prix rég. estimé
-                                </span>
-                              )}
+                              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                                Circulaire
+                              </span>
                               <span className="truncate text-[10px] text-slate-400">
                                 {it.matchedName}
                               </span>
@@ -562,20 +576,25 @@ export default function ResultsDashboard({
                           </div>
                         </div>
                         <div className="shrink-0 text-right">
-                          <p className="text-xs font-bold text-slate-900">
-                            {it.lineTotal.toFixed(2)} $
-                          </p>
-                          {it.quantity > 1 && (
-                            <p className="text-[10px] text-slate-400">
-                              {it.unitPrice.toFixed(2)} $ ch.
-                            </p>
+                          <p className="text-xs font-bold text-slate-900">{it.displayPrice}</p>
+                          {it.unitPriceLabel && (
+                            <p className="text-[10px] font-semibold text-emerald-700">{it.unitPriceLabel}</p>
                           )}
+                          {it.packageSize && <p className="text-[10px] text-slate-400">format {it.packageSize}</p>}
                         </div>
                       </li>
                     ))}
                   </ul>
                 </div>
               ))}
+
+              {activeScenario.missingDeals?.length > 0 && (
+                <p className="rounded-xl bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+                  Ce trajet manque : {activeScenario.missingDeals
+                    .map((m) => (m.bestBannerName ? `${m.label} (${m.bestBannerName} ${m.bestDisplayPrice})` : m.label))
+                    .join(', ')}
+                </p>
+              )}
 
               {/* Retour */}
               <div className="flex items-center justify-between rounded-xl bg-slate-100 px-3 py-2 text-xs text-slate-700">
@@ -600,11 +619,11 @@ export default function ResultsDashboard({
               Tableau comparatif des circulaires par produit
             </h3>
             <p className="text-xs text-slate-500">
-              Les prix en vert gras indiquent le meilleur prix de la semaine pour chaque article.
+              Prix unitaire en gros, prix affiché en circulaire en dessous. En vert : le meilleur prix unitaire de la semaine.
             </p>
           </div>
           <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
-            <Info className="h-3.5 w-3.5" />~ = prix régulier estimé quand absent de la circulaire
+            <Info className="h-3.5 w-3.5" />— = pas en circulaire (prix à vérifier)
           </span>
         </div>
 
@@ -634,11 +653,24 @@ export default function ResultsDashboard({
                   <td className="px-4 py-2.5 font-semibold text-slate-900">
                     {item.label}{' '}
                     <span className="text-slate-400 font-normal">×{item.quantity}</span>
+                    {item.hasFlyerDeal && item.comparison && (
+                      <div className="text-[10px] font-normal text-slate-400">
+                        {item.comparison.byPackage
+                          ? 'format inconnu : comparé au prix affiché'
+                          : `comparé au ${item.comparison.dimension === 'mass' ? 'kg' : item.comparison.dimension === 'volume' ? 'litre' : 'prix à l’unité'} · réf. ${item.comparison.referenceLabel}`}
+                      </div>
+                    )}
                   </td>
                   {tableStores.map((st) => {
                     const offer = item.offersByBanner[st.bannerId];
-                    if (!offer) return <td key={st.bannerId} className="px-3 py-2.5 text-center text-slate-300">—</td>;
-                    const isBest = offer.price <= item.bestPrice + 0.01;
+                    if (!offer) {
+                      return (
+                        <td key={st.bannerId} title="Pas en circulaire" className="px-3 py-2.5 text-center text-slate-300">
+                          —
+                        </td>
+                      );
+                    }
+                    const isBest = item.bestPrice !== null && offer.price <= item.bestPrice + 0.01;
                     return (
                       <td
                         key={st.bannerId}
@@ -647,12 +679,11 @@ export default function ResultsDashboard({
                           isBest ? 'bg-emerald-50/70 font-extrabold text-emerald-700' : 'text-slate-600'
                         }`}
                       >
-                        <div>
-                          {offer.isEstimatedRegular ? '~' : ''}
-                          {offer.price.toFixed(2)} $
-                        </div>
+                        <div>{offer.unitPriceLabel ? offer.unitPriceLabel.split(' (')[0] : offer.displayPrice}</div>
                         <div className="text-[10px] font-normal text-slate-400">
-                          {offer.isFlyerDeal ? 'Spécial' : 'Rég. est.'}
+                          {offer.displayPrice}
+                          {offer.packageSize ? ` · ${offer.packageSize}` : ''}
+                          {offer.unitPriceApprox ? ' · approx.' : ''}
                         </div>
                       </td>
                     );

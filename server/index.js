@@ -13,11 +13,20 @@ import {
   QUICK_STAPLES,
   SAMPLE_BASKETS,
 } from './data/catalogPresets.js';
+import { GROCERY_LIST } from './data/groceryList.js';
 import {
   getWeeklyFlyersCatalog,
   searchFlippItems,
-  getEpilysFlyerPages,
+  getImageFlyerPages,
+  IMAGE_FLYER_SOURCES,
+  getFlippItemDetails,
 } from './services/flippService.js';
+import {
+  ensureAllImageFlyerExtractions,
+  ensureImageFlyerExtraction,
+  getExtractedImageFlyerItems,
+  getImageFlyerExtractionStatus,
+} from './services/flyerVisionService.js';
 import {
   geocodeAddress,
   findNearestBranches,
@@ -26,6 +35,7 @@ import {
 } from './services/geoService.js';
 import {
   buildBasketOffersMatrix,
+  collectRelevantOffers,
   optimizeShoppingPlan,
 } from './services/optimizer.js';
 
@@ -50,6 +60,7 @@ app.get('/api/meta', (_req, res) => {
     locationPresets: LOCATION_PRESETS,
     categories: CATEGORIES,
     quickStaples: QUICK_STAPLES,
+    groceryList: GROCERY_LIST,
     sampleBaskets: SAMPLE_BASKETS,
     banners: Object.values(GROCERY_BANNERS),
   });
@@ -88,13 +99,40 @@ app.get('/api/stores', async (req, res) => {
   }
 });
 
+// Ajoute au catalogue Flipp les spéciaux extraits automatiquement des circulaires en images
+// (Épilys, Atlas). N'attend jamais l'extraction : elle tourne en arrière-plan.
+function withImageFlyerItems(catalog) {
+  ensureAllImageFlyerExtractions();
+  const visionItems = getExtractedImageFlyerItems();
+  const imageFlyerStatus = Object.fromEntries(
+    Object.keys(IMAGE_FLYER_SOURCES).map((id) => [id, getImageFlyerExtractionStatus(id)])
+  );
+  if (!visionItems.length) return { ...catalog, imageFlyerStatus };
+
+  const items = [...catalog.items, ...visionItems];
+  const byCategory = { ...(catalog.stats?.byCategory || {}) };
+  for (const it of visionItems) byCategory[it.category] = (byCategory[it.category] || 0) + 1;
+  const visionBanners = new Set(visionItems.map((it) => it.bannerId));
+  return {
+    ...catalog,
+    items,
+    imageFlyerStatus,
+    stats: {
+      ...catalog.stats,
+      totalItems: items.length,
+      totalFlyers: (catalog.stats?.totalFlyers || 0) + visionBanners.size,
+      byCategory,
+    },
+  };
+}
+
 // Circulaires hebdomadaires en direct (Flipp)
 app.get('/api/flyers', async (req, res) => {
   try {
     const postalCode = String(req.query.postalCode || 'H2X1Y4');
     const forceRefresh = req.query.refresh === 'true';
     const data = await getWeeklyFlyersCatalog(postalCode, { forceRefresh });
-    res.json(data);
+    res.json(withImageFlyerItems(data));
   } catch (err) {
     console.error('[flyers]', err);
     res.status(502).json({
@@ -122,20 +160,29 @@ app.get('/api/search', async (req, res) => {
   }
 });
 
-// Pages en direct de la circulaire hebdomadaire Marché Épilys (Circulaires.com)
-app.get('/api/epilys-flyer', async (req, res) => {
+// Pages en direct des circulaires publiées en images (Marché Épilys, Marché Atlas — Circulaires.com)
+async function sendImageFlyer(bannerId, req, res) {
+  if (!IMAGE_FLYER_SOURCES[bannerId]) {
+    return res.status(404).json({ error: `Aucune circulaire en images pour « ${bannerId} ».` });
+  }
   try {
     const forceRefresh = req.query.refresh === 'true';
-    const data = await getEpilysFlyerPages({ forceRefresh });
-    res.json(data);
+    const flyer = await getImageFlyerPages(bannerId, { forceRefresh });
+    ensureImageFlyerExtraction(bannerId);
+    res.json({ ...flyer, extraction: getImageFlyerExtractionStatus(bannerId) });
   } catch (err) {
-    console.error('[epilys-flyer]', err);
+    console.error(`[image-flyer:${bannerId}]`, err);
+    const name = GROCERY_BANNERS[bannerId]?.name || bannerId;
     res.status(502).json({
-      error: 'Impossible de charger les pages de la circulaire Marché Épilys pour le moment.',
+      error: `Impossible de charger les pages de la circulaire ${name} pour le moment.`,
       details: err.message,
     });
   }
-});
+}
+
+app.get('/api/image-flyer/:bannerId', (req, res) => sendImageFlyer(req.params.bannerId, req, res));
+// Ancienne route conservée pour compatibilité
+app.get('/api/epilys-flyer', (req, res) => sendImageFlyer('epilys', req, res));
 
 // Tracé routier réel (OSRM) pour un scénario choisi
 app.post('/api/route', async (req, res) => {
@@ -246,13 +293,20 @@ app.post('/api/optimize', async (req, res) => {
         source: 'manual_flyer',
       }));
 
-    // 2. Matrice des prix par article & bannière + matrice routière OSRM
-    const enrichedBasket = buildBasketOffersMatrix(
-      basket,
-      stores,
-      offersByItemId,
-      [...normalizedCustomDeals, ...(catalog.items || [])]
+    // 2. Matrice des prix UNITAIRES par article & bannière + matrice routière OSRM.
+    //    Le format (454 g, 18 un., /lb) des offres utiles est lu dans le détail Flipp de chaque article.
+    const allCatalogOffers = [
+      ...normalizedCustomDeals,
+      ...(catalog.items || []),
+      ...getExtractedImageFlyerItems(),
+    ];
+    const relevantOffers = collectRelevantOffers(basket, stores, offersByItemId, allCatalogOffers);
+    const itemDetails = await getFlippItemDetails(
+      [...relevantOffers.values()].flat().map((o) => o.flippId)
     );
+    const enrichedBasket = buildBasketOffersMatrix(basket, stores, offersByItemId, allCatalogOffers, {
+      itemDetails,
+    });
 
     const { distancesKm, durationsMin, routingSource } = await getDistanceMatrix(
       { lat: Number(origin.lat), lng: Number(origin.lng) },
@@ -314,4 +368,6 @@ if (fs.existsSync(distDir)) {
 
 app.listen(PORT, () => {
   console.log(`PanierMalin MTL API lancée sur http://localhost:${PORT}`);
+  // Préparer dès le démarrage les spéciaux des circulaires en images (Épilys, Atlas)
+  ensureAllImageFlyerExtractions();
 });

@@ -8,11 +8,14 @@ import {
   Loader2,
   PackageOpen,
   Wand2,
+  ListChecks,
 } from 'lucide-react';
+import GroceryListModal from './GroceryListModal.jsx';
 
 export default function BasketPanel({
   basket,
   sampleBaskets,
+  groceryList = [],
   onAddToBasket,
   onUpdateQty,
   onRemoveItem,
@@ -23,6 +26,7 @@ export default function BasketPanel({
   optimizeError,
 }) {
   const [customItem, setCustomItem] = useState('');
+  const [showGroceryList, setShowGroceryList] = useState(false);
 
   const handleAddCustom = (e) => {
     e.preventDefault();
@@ -64,6 +68,20 @@ export default function BasketPanel({
         )}
       </div>
 
+      {/* Liste d'épicerie complète */}
+      {groceryList.length > 0 && (
+        <div className="border-b border-slate-100 px-3 pt-3">
+          <button
+            type="button"
+            onClick={() => setShowGroceryList(true)}
+            className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100"
+          >
+            <ListChecks className="h-4 w-4" />
+            Choisir dans ma liste d’épicerie
+          </button>
+        </div>
+      )}
+
       {/* Ajout libre d'un article */}
       <form onSubmit={handleAddCustom} className="border-b border-slate-100 p-3">
         <div className="flex gap-1.5">
@@ -90,7 +108,7 @@ export default function BasketPanel({
             <PackageOpen className="mx-auto h-9 w-9 text-slate-300" />
             <p className="mt-2 text-xs font-semibold text-slate-600">Votre panier est vide</p>
             <p className="mt-1 text-[11px] text-slate-400">
-              Cliquez sur des spéciaux à gauche, tapez vos articles ci-dessus ou chargez un panier prêt à l’emploi :
+              Choisissez vos produits dans la liste d’épicerie, cliquez sur des spéciaux à gauche, tapez un article ci-dessus ou chargez un panier prêt à l’emploi :
             </p>
             <div className="mt-3 space-y-1.5">
               {sampleBaskets.map((sb) => (
@@ -198,9 +216,18 @@ export default function BasketPanel({
           )}
         </button>
         <p className="mt-1.5 text-center text-[10px] text-slate-400">
-          Compare automatiquement 1, 2, 3+ magasins avec distances routières réelles
+          Compare toutes les combinaisons de magasins selon les prix des circulaires + l’essence
         </p>
       </div>
+
+      <GroceryListModal
+        isOpen={showGroceryList}
+        onClose={() => setShowGroceryList(false)}
+        groceryList={groceryList}
+        basket={basket}
+        onAddToBasket={onAddToBasket}
+        onRemoveItem={onRemoveItem}
+      />
     </aside>
   );
 }
