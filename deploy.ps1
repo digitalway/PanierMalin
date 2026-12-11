@@ -10,6 +10,14 @@
   On promeut des images, pas du code : « build » construit <app>:<version> une seule fois depuis un commit,
   staging lance cette image, puis prod lance exactement la même.
 
+  Versions (fichier VERSION à la racine, recopié dans package.json s'il existe) :
+    - en dev, la version est toujours un SNAPSHOT : 3.0.1-SNAPSHOT ;
+    - « staging -Build » publie la release : VERSION passe à 3.0.1, commit « Release 3.0.1 », tag v3.0.1,
+      image <app>:v3.0.1 ; puis la dev passe aussitôt à la version suivante (-Bump patch|minor|major,
+      par défaut patch : 3.0.2-SNAPSHOT), commit « Version de dev 3.0.2-SNAPSHOT » ;
+    - la prod reçoit exactement l'image v3.0.1 validée en staging.
+  Sans fichier VERSION, la version de l'image est celle de « git describe ».
+
   Fichiers lus : deploy/app.psd1 (nom de l'app), deploy/compose*.yaml, deploy/.env.<env> (secrets, non versionnés).
   État écrit dans .deploy/ (versions déployées, historique ; non versionné).
   Copie identique dans chaque app ; modèle : _dashboard/infra/templates/deploy.ps1.
@@ -17,7 +25,11 @@
 .EXAMPLE
   ./deploy.ps1 dev                     # code monté, rechargement à chaud : http://<app>.dev.localhost
 .EXAMPLE
-  ./deploy.ps1 staging -Build          # construit l'image du commit courant puis la lance en staging
+  ./deploy.ps1 staging -Build          # publie la release (3.0.1-SNAPSHOT → v3.0.1), dev → 3.0.2-SNAPSHOT, lance staging
+.EXAMPLE
+  ./deploy.ps1 staging -Build -Bump minor   # idem, mais la dev passe à 3.1.0-SNAPSHOT
+.EXAMPLE
+  ./deploy.ps1 version                 # affiche la version de dev ; avec -Bump minor|major : 3.0.2-SNAPSHOT → 3.1.0-SNAPSHOT
 .EXAMPLE
   ./deploy.ps1 prod -Promote           # met en prod la version validée en staging (confirmation demandée)
 .EXAMPLE
@@ -34,14 +46,16 @@
 [CmdletBinding()]
 param(
   [Parameter(Position = 0, Mandatory)]
-  [ValidateSet('dev', 'staging', 'prod', 'build', 'backup', 'sync-staging', 'status', 'logs')]
+  [ValidateSet('dev', 'staging', 'prod', 'build', 'backup', 'sync-staging', 'status', 'logs', 'version')]
   [string]$Command,
   [string]$Version,                 # staging/prod : version (tag d'image) à lancer ; build : tag à donner
   [switch]$Build,                   # staging : construire l'image du commit courant avant de la lancer
   [switch]$Promote,                 # prod : lancer la version actuellement en staging
   [switch]$Down,                    # arrêter l'environnement (sans supprimer les volumes)
   [switch]$Yes,                     # ne pas demander de confirmation (dashboard, scripts)
-  [switch]$AllowDirty,              # build : accepter des modifications non commitées (version suffixée -dirty)
+  [switch]$AllowDirty,              # build : accepter des modifications non commitées (version suffixée -dirty, pas de release)
+  [ValidateSet('patch', 'minor', 'major')]
+  [string]$Bump,                    # build : version de dev suivante (défaut patch) ; version : saut de version du SNAPSHOT
   [ValidateSet('dev', 'staging', 'prod')]
   [string]$Env = 'prod'             # logs : environnement
 )
@@ -119,6 +133,41 @@ function Show-Url([string]$e) {
   if ($h) { Write-Host "    http://$h" -ForegroundColor Green }
 }
 
+# ---------- versions (SNAPSHOT en dev, release à la construction) ----------
+$VersionFile = Join-Path $PSScriptRoot 'VERSION'
+$DevCommitPrefix = 'Version de dev '     # repéré par le dashboard : ces commits ne changent que la version
+function Get-DevVersion { if (Test-Path $VersionFile) { (Get-Content $VersionFile -Raw).Trim() } else { $null } }
+function Get-ReleaseOf([string]$v) { $v -replace '-SNAPSHOT$', '' }
+function Get-NextVersion([string]$v, [string]$level) {
+  if ((Get-ReleaseOf $v) -notmatch '^(\d+)\.(\d+)\.(\d+)$') { Fail "version « $v » invalide : attendu X.Y.Z ou X.Y.Z-SNAPSHOT" }
+  $maj = [int]$Matches[1]; $min = [int]$Matches[2]; $pat = [int]$Matches[3]   # (les variables PowerShell ignorent la casse)
+  switch ($level) { 'major' { "$($maj + 1).0.0" } 'minor' { "$maj.$($min + 1).0" } default { "$maj.$min.$($pat + 1)" } }
+}
+# Écrit VERSION (et la version de package.json s'il existe, sans reformater le fichier), puis commite ces fichiers seuls
+function Set-ProjectVersion([string]$v, [string]$message) {
+  Set-Content $VersionFile $v -NoNewline
+  $files = @('VERSION')
+  $pkg = Join-Path $PSScriptRoot 'package.json'
+  if (Test-Path $pkg) {
+    $txt = [IO.File]::ReadAllText($pkg)
+    $re = [regex]'("version"\s*:\s*")[^"]*(")'
+    if ($re.IsMatch($txt)) { [IO.File]::WriteAllText($pkg, $re.Replace($txt, "`${1}$v`${2}", 1), [Text.UTF8Encoding]::new($false)); $files += 'package.json' }
+  }
+  git add -- @files | Out-Host
+  git commit -q -m $message -- @files | Out-Host
+  if ($LASTEXITCODE) { Fail "git commit « $message » a échoué" }
+}
+function Show-Version {
+  $v = Get-DevVersion
+  if (-not $v) { Fail "pas de fichier VERSION : crée-le avec la version de dev, par ex. 1.0.1-SNAPSHOT" }
+  if ($Bump) {
+    if ((git status --porcelain -- VERSION package.json)) { Fail 'VERSION ou package.json a des modifications non commitées' }
+    $next = "$(Get-NextVersion $v $Bump)-SNAPSHOT"
+    Set-ProjectVersion $next "$DevCommitPrefix$next"
+    Step "version de dev : $v → $next"
+  } else { Write-Host $v }
+}
+
 # ---------- build ----------
 function Build-Image {
   $dirty = git status --porcelain
@@ -126,7 +175,21 @@ function Build-Image {
     Fail ("des modifications ne sont pas commitées : une image doit correspondre exactement à un commit. " +
       "Commite-les, ou relance avec -AllowDirty (la version sera suffixée -dirty).")
   }
-  $v = if ($Version) { $Version } else { (git describe --tags --always).Trim() }
+  $devVersion = Get-DevVersion
+  $release = $null
+  if ($devVersion -and -not $Version -and -not $dirty) {
+    # Release : 3.0.1-SNAPSHOT → commit « Release 3.0.1 » + tag v3.0.1 ; la dev passe ensuite au SNAPSHOT suivant
+    if ($devVersion -notmatch '-SNAPSHOT$') { Fail "VERSION vaut $devVersion : la dev doit être en -SNAPSHOT (ex. « ./deploy.ps1 version -Bump patch »)" }
+    $release = Get-ReleaseOf $devVersion
+    [void](Get-NextVersion $release 'patch')   # valide le format
+    git rev-parse -q --verify "refs/tags/v$release" *> $null
+    if (-not $LASTEXITCODE) { Fail "le tag v$release existe déjà : cette version est publiée. Passe la dev à la suivante (« ./deploy.ps1 version -Bump patch »)" }
+    Step "release $release (depuis $devVersion)"
+    Set-ProjectVersion $release "Release $release"
+    git tag -a "v$release" -m "Release $release" | Out-Host
+    if ($LASTEXITCODE) { git reset -q --hard HEAD~1; Fail "impossible de créer le tag v$release" }
+  }
+  $v = if ($Version) { $Version } elseif ($release) { "v$release" } elseif ($devVersion) { $devVersion } else { (git describe --tags --always).Trim() }
   if ($dirty -and $v -notmatch '-dirty$') { $v = "$v-dirty" }
   $v = ($v -replace '[^A-Za-z0-9_.-]', '-')
   if ($v.Length -gt 120) { $v = $v.Substring(0, 120) }
@@ -138,11 +201,27 @@ function Build-Image {
     $rev = (git rev-parse HEAD).Trim()
     $buildArgs = @('--build-arg', "APP_VERSION=$v")
     if ($cfg.BuildArgs) { foreach ($k in $cfg.BuildArgs.Keys) { $buildArgs += @('--build-arg', "$k=$($cfg.BuildArgs[$k])") } }
-    Invoke-Docker build -f $cfg.Dockerfile -t $tag `
+    & docker build -f $cfg.Dockerfile -t $tag `
       --label "org.opencontainers.image.version=$v" --label "org.opencontainers.image.revision=$rev" `
-      @buildArgs $cfg.Context
+      @buildArgs $cfg.Context | Out-Host
+    $code = $LASTEXITCODE
+    if ($code) {
+      if ($release) {
+        # Construction ratée : on annule la release (le tag et le commit viennent d'être créés, l'arbre était propre)
+        Write-Warning "construction ratée : annulation de la release $release (tag et commit supprimés)"
+        git tag -d "v$release" | Out-Host
+        git reset -q --hard HEAD~1
+      }
+      Fail "docker build a échoué (code $code)"
+    }
   }
   Set-StateValue 'last-build' $v
+  if ($release) {
+    $next = "$(Get-NextVersion $release ($Bump ? $Bump : 'patch'))-SNAPSHOT"
+    Set-ProjectVersion $next "$DevCommitPrefix$next"
+    Step "release v$release publiée (tag local) ; la dev passe à $next"
+    Write-Host "    pour la publier sur le dépôt distant : git push --follow-tags" -ForegroundColor DarkGray
+  }
   return $v
 }
 
@@ -244,7 +323,7 @@ function Sync-Staging {
 
 function Show-Status {
   foreach ($e in 'dev', 'staging', 'prod') {
-    $v = if ($e -eq 'dev') { 'code local' } else { (Get-StateValue "$e.version") ?? '—' }
+    $v = if ($e -eq 'dev') { (Get-DevVersion) ?? 'code local' } else { (Get-StateValue "$e.version") ?? '—' }
     $c = docker ps -a --filter "label=com.docker.compose.project=$App-$e" --format '{{.Label "com.docker.compose.service"}}: {{.Status}}'
     Write-Host ("{0,-8} version {1}" -f $e, $v) -ForegroundColor Cyan
     if ($c) { $c | ForEach-Object { Write-Host "         $_" } } else { Write-Host '         arrêté' }
@@ -255,6 +334,7 @@ function Show-Status {
 
 switch ($Command) {
   'build' { [void](Build-Image) }
+  'version' { Show-Version }
   'dev' { if ($Down) { Stop-Env 'dev' } elseif (-not (Start-Env 'dev' $null)) { Fail 'dev ne démarre pas' } }
   'staging' { if ($Down) { Stop-Env 'staging' } else { Deploy-Staging } }
   'prod' { if ($Down) { Confirm-Action "Arrêter la PRODUCTION de $App ?"; Stop-Env 'prod' } else { Deploy-Prod } }
