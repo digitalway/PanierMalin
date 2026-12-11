@@ -6,3 +6,9 @@ dist/
 .DS_Store
 Thumbs.db
 server/.cache/
+
+# Environnements Docker (deploy.ps1) : secrets et état local
+deploy/.env.dev
+deploy/.env.staging
+deploy/.env.prod
+.deploy/

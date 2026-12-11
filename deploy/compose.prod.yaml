@@ -1,0 +1,23 @@
+# Prod : exactement l'image validée en staging + sauvegarde quotidienne du cache.
+services:
+  app:
+    image: price-challenge:${APP_VERSION}
+    restart: unless-stopped
+    env_file: [.env.prod]
+
+  backup:
+    image: alpine:3.20
+    restart: unless-stopped
+    entrypoint: ["sh", "/backup.sh"]
+    network_mode: none
+    environment:
+      APP: price-challenge
+      KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      INTERVAL: "86400"
+    volumes:
+      - ./backup.sh:/backup.sh:ro
+      - cache:/src/cache:ro
+      - ${BACKUP_DIR:?BACKUP_DIR manquant dans .env.prod}:/backups
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 128m }

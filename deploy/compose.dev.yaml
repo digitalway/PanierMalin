@@ -1,0 +1,19 @@
+# Dev : serveur Vite (rechargement à chaud du frontend) + API Express relancée à chaque modification,
+# dans le même conteneur. Traefik pointe sur Vite (WEB_PORT=5173 dans .env.dev), qui relaie /api vers l'API.
+services:
+  app:
+    build: { context: .., dockerfile: Dockerfile, target: build }
+    image: price-challenge:dev
+    command: ["sh", "-c", "node --watch server/index.js & exec npx vite --host 0.0.0.0 --port 5173"]
+    env_file: [.env.dev]
+    environment:
+      NODE_ENV: development
+      CHOKIDAR_USEPOLLING: "true"     # dossiers montés depuis Windows : détection des modifications par sondage
+    volumes:
+      - ../src:/app/src:ro
+      - ../server:/app/server        # pas en lecture seule : le volume cache est monté dedans
+      - ../index.html:/app/index.html:ro
+      - ../vite.config.js:/app/vite.config.js:ro
+      - ../tailwind.config.js:/app/tailwind.config.js:ro
+      - ../postcss.config.js:/app/postcss.config.js:ro
+      - cache:/app/server/.cache

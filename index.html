@@ -10,7 +10,28 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
-  </head>
+  <!-- Bandeau d'environnement (_dashboard/infra/templates/env-banner.html) : déduit de l'adresse,
+     <app>.dev.localhost → DEV, <app>.staging.localhost → STAGING, <app>.localhost → PROD. Rien ailleurs. -->
+<script>
+(function () {
+  var h = location.hostname, env = /\.dev\.localhost$/.test(h) ? 'DEV' : /\.staging\.localhost$/.test(h) ? 'STAGING' : /^[^.]+\.localhost$/.test(h) ? 'PROD' : '';
+  if (!env) return;
+  var color = { DEV: '#2563eb', STAGING: '#ea580c', PROD: '#dc2626' }[env];
+  function show() {
+    var b = document.createElement('div');
+    b.textContent = env;
+    b.title = 'Environnement ' + env;
+    b.setAttribute('style', 'position:fixed;z-index:2147483647;top:0;left:50%;transform:translateX(-50%);padding:2px 14px;border-radius:0 0 8px 8px;background:' + color + ';color:#fff;font:700 12px/1.6 system-ui,sans-serif;letter-spacing:.08em;pointer-events:none;box-shadow:0 2px 6px rgba(0,0,0,.25)');
+    var line = document.createElement('div');
+    line.setAttribute('style', 'position:fixed;z-index:2147483647;top:0;left:0;right:0;height:3px;background:' + color + ';pointer-events:none');
+    document.body.appendChild(line);
+    document.body.appendChild(b);
+    document.title = '[' + env + '] ' + document.title.replace(/^\[(DEV|STAGING|PROD)\] /, '');
+  }
+  if (document.body) show(); else document.addEventListener('DOMContentLoaded', show);
+})();
+</script>
+</head>
   <body class="bg-slate-50 text-slate-900 antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>

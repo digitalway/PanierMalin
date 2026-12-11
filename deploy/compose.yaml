@@ -1,0 +1,27 @@
+# Base commune à dev, staging et prod. Ne pas lancer seule : passer par ../deploy.ps1 <env>.
+# Chaque environnement est un projet Compose distinct (price-challenge-dev, -staging, -prod).
+services:
+  app:
+    environment:
+      APP_ENV: ${APP_ENV}
+      APP_VERSION: ${APP_VERSION:-dev}
+      PORT: "3001"
+    volumes:
+      - cache:/app/server/.cache
+    networks: [default, proxy]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy
+      - traefik.http.routers.price-challenge-${APP_ENV}.rule=Host(`${APP_HOST}`)
+      - traefik.http.routers.price-challenge-${APP_ENV}.entrypoints=web
+      - traefik.http.services.price-challenge-${APP_ENV}.loadbalancer.server.port=${WEB_PORT:-3001}
+    deploy:
+      resources:
+        limits: { cpus: "${CPU_LIMIT:-1}", memory: "${MEM_LIMIT:-768m}" }
+
+volumes:
+  cache:
+
+networks:
+  proxy:
+    external: true

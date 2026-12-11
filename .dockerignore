@@ -1,0 +1,15 @@
+# Ne jamais copier dans l'image : dépendances locales, build local, secrets, caches
+node_modules
+dist
+.env
+.env.*
+.git
+.github
+tests
+server/.cache
+*.log
+*.md
+
+# Environnements (secrets des .env, état de deploy.ps1)
+deploy
+.deploy

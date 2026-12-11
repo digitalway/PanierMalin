@@ -1,0 +1,6 @@
+# Staging : l'image versionnée qui partira en prod, avec son propre cache.
+services:
+  app:
+    image: price-challenge:${APP_VERSION}
+    restart: unless-stopped
+    env_file: [.env.staging]
